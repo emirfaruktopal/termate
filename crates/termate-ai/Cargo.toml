@@ -1,0 +1,11 @@
+[package]
+name = "termate-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+termate-core = { path = "../termate-core" }
+shakmaty.workspace = true
+serde.workspace = true
+rand.workspace = true

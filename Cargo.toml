@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/termate-core",
+    "crates/termate-ai",
+    "crates/termate-audio",
+    "crates/termate-net",
+    "crates/termate-tui",
+]
+default-members = ["crates/termate-tui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+shakmaty = "0.27"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+iroh = "0.35"
+base64 = "0.22"
+toml = "0.8"
+dirs = "5"
+clap = { version = "4", features = ["derive"] }
+rand = "0.8"
+tokio = { version = "1", features = ["full"] }
+futures = "0.3"
+ratatui = "0.29"
+crossterm = { version = "0.28", features = ["event-stream"] }
+tachyonfx = "0.11"

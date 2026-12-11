@@ -1,0 +1,26 @@
+[package]
+name = "termate-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Living Terminal Chess — Shader TUI, 8 Variants, Compile-Wait Puzzles & Encrypted P2P"
+readme = "../../README.md"
+
+[[bin]]
+name = "termate"
+path = "src/main.rs"
+
+[dependencies]
+termate-core = { path = "../termate-core" }
+termate-ai = { path = "../termate-ai" }
+termate-audio = { path = "../termate-audio" }
+termate-net = { path = "../termate-net" }
+ratatui.workspace = true
+crossterm.workspace = true
+tachyonfx.workspace = true
+tokio.workspace = true
+futures.workspace = true
+toml.workspace = true
+dirs.workspace = true
+clap.workspace = true
+serde.workspace = true

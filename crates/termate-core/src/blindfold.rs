@@ -1,0 +1,159 @@
+use crate::ruleset::RuleSet;
+use crate::standard::StandardRuleSet;
+use crate::types::{Coord, GameMode, GameOutcome, PieceKind, PlayedMove, Side};
+use crate::view::{BoardView, Visibility};
+
+/// Blindfold Chess: hides pieces after ply 4 unless a temporary 1.5s Peek is active.
+pub struct BlindfoldRuleSet {
+    inner: StandardRuleSet,
+    peek_ms_left: u32,
+    peeks_remaining: u8,
+}
+
+impl Default for BlindfoldRuleSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BlindfoldRuleSet {
+    pub fn new() -> Self {
+        Self {
+            inner: StandardRuleSet::new_classic(),
+            peek_ms_left: 0,
+            peeks_remaining: 3,
+        }
+    }
+
+    fn apply_mask(&self, mut view: BoardView) -> BoardView {
+        let hide = self.history().len() >= 4
+            && self.peek_ms_left == 0
+            && !view.outcome.is_over();
+        if hide {
+            for sq in &mut view.squares {
+                if sq.piece.is_some() {
+                    sq.visibility = Visibility::Fog;
+                    sq.piece = None;
+                }
+            }
+        }
+        view.opening_name = Some(format!(
+            "Blindfold • Peek Hakkı: {}",
+            self.peeks_remaining
+        ));
+        view.status_banner = Some(if self.peek_ms_left > 0 {
+            "PEEK AKTİF! Tahtayı aklında tut...".to_string()
+        } else if hide {
+            "KÖRLEME AKTİF (v: 1.5sn Peek — Taşlar gizli)".to_string()
+        } else {
+            format!(
+                "4. hamleden sonra taşlar gizlenir (Kalan Peek: {})",
+                self.peeks_remaining
+            )
+        });
+        view
+    }
+}
+
+impl RuleSet for BlindfoldRuleSet {
+    fn mode(&self) -> GameMode {
+        GameMode::Blindfold
+    }
+
+    fn turn(&self) -> Side {
+        self.inner.turn()
+    }
+
+    fn outcome(&self) -> GameOutcome {
+        self.inner.outcome()
+    }
+
+    fn tick_ms(&mut self, dt_ms: u32) -> bool {
+        if self.peek_ms_left > 0 {
+            self.peek_ms_left = self.peek_ms_left.saturating_sub(dt_ms);
+            return self.peek_ms_left == 0;
+        }
+        false
+    }
+
+    fn trigger_peek(&mut self) -> bool {
+        if self.peeks_remaining == 0 || self.peek_ms_left > 0 {
+            return false;
+        }
+        self.peeks_remaining -= 1;
+        self.peek_ms_left = 1500;
+        true
+    }
+
+    fn legal_targets_from(&self, from: Coord) -> Vec<Coord> {
+        self.inner.legal_targets_from(from)
+    }
+
+    fn needs_promotion(&self, from: Coord, to: Coord) -> bool {
+        self.inner.needs_promotion(from, to)
+    }
+
+    fn apply_move(
+        &mut self,
+        from: Coord,
+        to: Coord,
+        promotion: Option<PieceKind>,
+    ) -> Result<PlayedMove, String> {
+        self.inner.apply_move(from, to, promotion)
+    }
+
+    fn apply_san_or_uci(&mut self, input: &str) -> Result<PlayedMove, String> {
+        self.inner.apply_san_or_uci(input)
+    }
+
+    fn view_for(&self, viewer: Side) -> BoardView {
+        self.apply_mask(self.inner.view_for(viewer))
+    }
+
+    fn history(&self) -> &[PlayedMove] {
+        self.inner.history()
+    }
+
+    fn undo(&mut self) -> bool {
+        self.inner.undo()
+    }
+
+    fn resign(&mut self, loser: Side) {
+        self.inner.resign(loser);
+    }
+
+    fn branch_from_ply(&mut self, ply: usize) -> bool {
+        self.inner.branch_from_ply(ply)
+    }
+
+    fn view_at_ply(&self, ply: usize, viewer: Side) -> Option<BoardView> {
+        self.inner.view_at_ply(ply, viewer).map(|v| self.apply_mask(v))
+    }
+
+    fn current_fen(&self) -> String {
+        self.inner.current_fen()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blindfold_hides_after_ply_4_and_peek_reveals_temporarily() {
+        let mut game = BlindfoldRuleSet::new();
+        for mv in ["e4", "e5", "Nf3", "Nc6"] {
+            game.apply_san_or_uci(mv).unwrap();
+        }
+        let hidden = game.view_for(Side::White);
+        assert!(hidden.squares.iter().all(|s| s.piece.is_none()));
+
+        assert!(game.trigger_peek());
+        let peeked = game.view_for(Side::White);
+        assert!(peeked.squares.iter().any(|s| s.piece.is_some()));
+
+        assert!(game.tick_ms(1600));
+        let hidden_again = game.view_for(Side::White);
+        assert!(hidden_again.squares.iter().all(|s| s.piece.is_none()));
+    }
+}

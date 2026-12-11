@@ -1,0 +1,132 @@
+use crate::pieces::PieceStyle;
+use crate::theme::{Theme, THEMES};
+use ratatui::style::Color;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Persistent user configuration stored at `~/.config/termate/config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AppConfig {
+    pub theme_idx: usize,
+    pub piece_style: String,
+    pub muted: bool,
+    pub commentator_enabled: bool,
+    pub assist_enabled: bool,
+    pub light_sq_hex: Option<String>,
+    pub dark_sq_hex: Option<String>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            theme_idx: 0,
+            piece_style: "halfblock".to_string(),
+            muted: false,
+            commentator_enabled: true,
+            assist_enabled: true,
+            light_sq_hex: None,
+            dark_sq_hex: None,
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn config_path() -> Option<PathBuf> {
+        dirs::config_dir().map(|d| d.join("termate").join("config.toml"))
+    }
+
+    pub fn stats_path() -> Option<PathBuf> {
+        dirs::data_local_dir().map(|d| d.join("termate").join("stats.json"))
+    }
+
+    pub fn load() -> Self {
+        let Some(path) = Self::config_path() else {
+            return Self::default();
+        };
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| toml::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let Some(path) = Self::config_path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(content) = toml::to_string_pretty(self) {
+            let _ = std::fs::write(path, content);
+        }
+    }
+
+    pub fn parsed_piece_style(&self) -> PieceStyle {
+        match self.piece_style.to_ascii_lowercase().as_str() {
+            "labeled" | "halfblock_labeled" => PieceStyle::HalfBlockLabeled,
+            "unicode" => PieceStyle::Unicode,
+            "minimal" => PieceStyle::Minimal,
+            _ => PieceStyle::HalfBlock,
+        }
+    }
+
+    pub fn set_piece_style(&mut self, style: PieceStyle) {
+        self.piece_style = match style {
+            PieceStyle::HalfBlock => "halfblock",
+            PieceStyle::HalfBlockLabeled => "labeled",
+            PieceStyle::Unicode => "unicode",
+            PieceStyle::Minimal => "minimal",
+        }
+        .to_string();
+    }
+
+    pub fn resolved_theme(&self, theme_idx: usize) -> Theme {
+        let mut theme = THEMES[theme_idx % THEMES.len()];
+        if let Some(hex) = &self.light_sq_hex {
+            if let Some(c) = parse_hex_color(hex) {
+                theme.light_sq = c;
+            }
+        }
+        if let Some(hex) = &self.dark_sq_hex {
+            if let Some(c) = parse_hex_color(hex) {
+                theme.dark_sq = c;
+            }
+        }
+        theme
+    }
+}
+
+pub fn parse_hex_color(s: &str) -> Option<Color> {
+    let hex = s.trim().trim_start_matches('#');
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some(Color::Rgb(r, g, b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_toml_roundtrip_and_hex_override() {
+        let mut cfg = AppConfig {
+            theme_idx: 1,
+            light_sq_hex: Some("#abcdef".to_string()),
+            ..Default::default()
+        };
+        cfg.set_piece_style(PieceStyle::HalfBlockLabeled);
+        let toml_str = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&toml_str).unwrap();
+        assert_eq!(decoded, cfg);
+        assert_eq!(decoded.parsed_piece_style(), PieceStyle::HalfBlockLabeled);
+        assert_eq!(
+            decoded.resolved_theme(1).light_sq,
+            Color::Rgb(0xab, 0xcd, 0xef)
+        );
+    }
+}
