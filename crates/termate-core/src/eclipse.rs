@@ -144,7 +144,12 @@ impl EclipseRuleSet {
             });
         }
 
-        let (cap_w, cap_b, mat) = compute_custom_captures(&self.start_board, &state.board);
+        // Captured pieces and material are part of the hidden state until the game ends.
+        let (cap_w, cap_b, mat) = if reveal_all {
+            compute_custom_captures(&self.start_board, &state.board)
+        } else {
+            (Vec::new(), Vec::new(), 0)
+        };
         BoardView {
             squares,
             turn: state.turn,
@@ -368,5 +373,23 @@ mod tests {
         let a8 = view.at(Coord::from_algebraic("a8").unwrap());
         assert_eq!(a8.visibility, Visibility::Fog);
         assert!(a8.piece.is_none());
+    }
+
+    #[test]
+    fn fog_hides_captures_and_material_until_game_over() {
+        let mut game = EclipseRuleSet::new();
+        for (from, to) in [("e2", "e4"), ("d7", "d5"), ("e4", "d5")] {
+            game.apply_move(
+                Coord::from_algebraic(from).unwrap(),
+                Coord::from_algebraic(to).unwrap(),
+                None,
+            )
+            .unwrap();
+        }
+
+        let view = game.view_for(Side::White);
+        assert!(view.captured_by_white.is_empty());
+        assert!(view.captured_by_black.is_empty());
+        assert_eq!(view.material_balance, 0);
     }
 }

@@ -1,7 +1,7 @@
 use crate::ruleset::RuleSet;
 use crate::standard::StandardRuleSet;
 use crate::types::{Coord, GameMode, GameOutcome, PieceKind, PlayedMove, Side};
-use crate::view::{BoardView, Visibility};
+use crate::view::BoardView;
 
 /// Blindfold Chess: hides pieces after ply 4 unless a temporary 1.5s Peek is active.
 pub struct BlindfoldRuleSet {
@@ -31,11 +31,24 @@ impl BlindfoldRuleSet {
             && !view.outcome.is_over();
         if hide {
             for sq in &mut view.squares {
-                if sq.piece.is_some() {
-                    sq.visibility = Visibility::Fog;
-                    sq.piece = None;
-                }
+                // Do not mark these squares as Fog: a fog glyph would still reveal
+                // exactly which squares hold pieces. Blindfold should look like an
+                // empty board.
+                sq.piece = None;
+                sq.white_attackers = 0;
+                sq.black_attackers = 0;
+                sq.heat = 0;
+                sq.is_last_from = false;
+                sq.is_last_to = false;
+                sq.is_check_king = false;
+                sq.effects.clear();
+                sq.has_duck = false;
+                sq.cooldown_pct = None;
+                sq.is_blast_zone = false;
             }
+            view.captured_by_white.clear();
+            view.captured_by_black.clear();
+            view.material_balance = 0;
         }
         view.opening_name = Some(format!(
             "Blindfold • Peek Hakkı: {}",
@@ -138,6 +151,7 @@ impl RuleSet for BlindfoldRuleSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view::Visibility;
 
     #[test]
     fn blindfold_hides_after_ply_4_and_peek_reveals_temporarily() {
@@ -147,6 +161,21 @@ mod tests {
         }
         let hidden = game.view_for(Side::White);
         assert!(hidden.squares.iter().all(|s| s.piece.is_none()));
+        assert!(hidden
+            .squares
+            .iter()
+            .all(|s| s.visibility == Visibility::Visible));
+        assert!(hidden
+            .squares
+            .iter()
+            .all(|s| s.white_attackers == 0 && s.black_attackers == 0 && s.heat == 0));
+        assert!(hidden
+            .squares
+            .iter()
+            .all(|s| !s.is_last_from && !s.is_last_to && !s.is_check_king));
+        assert!(hidden.captured_by_white.is_empty());
+        assert!(hidden.captured_by_black.is_empty());
+        assert_eq!(hidden.material_balance, 0);
 
         assert!(game.trigger_peek());
         let peeked = game.view_for(Side::White);
@@ -155,5 +184,21 @@ mod tests {
         assert!(game.tick_ms(1600));
         let hidden_again = game.view_for(Side::White);
         assert!(hidden_again.squares.iter().all(|s| s.piece.is_none()));
+    }
+
+    #[test]
+    fn blindfold_mask_hides_captures_and_material() {
+        let mut game = BlindfoldRuleSet::new();
+        for mv in ["e4", "d5", "exd5", "Qxd5"] {
+            game.apply_san_or_uci(mv).unwrap();
+        }
+        let hidden = game.view_for(Side::White);
+        assert!(hidden.captured_by_white.is_empty());
+        assert!(hidden.captured_by_black.is_empty());
+        assert_eq!(hidden.material_balance, 0);
+
+        assert!(game.trigger_peek());
+        let peeked = game.view_for(Side::White);
+        assert!(!peeked.captured_by_white.is_empty() || !peeked.captured_by_black.is_empty());
     }
 }

@@ -681,6 +681,7 @@ fn render_sidebar(
     theme: &Theme,
 ) {
     let roast_h = if app.commentator.enabled { 4 } else { 0 };
+    let hide_info = app.game.hides_private_info();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -781,8 +782,13 @@ fn render_sidebar(
 
     // 1.5 Live Commentator ("Spiker / Roast")
     if app.commentator.enabled {
+        let spiker_text = if hide_info {
+            "Sis/körlük modu: spiker tahta bilgisi vermiyor."
+        } else {
+            app.commentator.last_line.as_str()
+        };
         let spiker = Paragraph::new(Line::from(Span::styled(
-            app.commentator.last_line.as_str(),
+            spiker_text,
             Style::default().fg(Color::Rgb(255, 214, 120)),
         )))
         .wrap(Wrap { trim: true })
@@ -819,23 +825,35 @@ fn render_sidebar(
         String::new()
     };
 
-    let cap_block = Paragraph::new(vec![
-        Line::from(vec![
-            Span::styled("W: ", Style::default().fg(theme.muted)),
-            Span::styled(format!("{w_caps}{w_diff}"), Style::default().fg(theme.text)),
-        ]),
-        Line::from(vec![
-            Span::styled("B: ", Style::default().fg(theme.muted)),
-            Span::styled(format!("{b_caps}{b_diff}"), Style::default().fg(theme.text)),
-        ]),
-    ])
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.border))
-            .style(Style::default().bg(theme.panel_bg))
-            .title(" Alınan Taşlar "),
-    );
+    let cap_lines = if hide_info {
+        vec![
+            Line::from(Span::styled("Gizli", Style::default().fg(theme.text))),
+            Line::from(Span::styled(
+                "Sis/körlük: alınan taşlar gizli",
+                Style::default().fg(theme.muted),
+            )),
+        ]
+    } else {
+        vec![
+            Line::from(vec![
+                Span::styled("W: ", Style::default().fg(theme.muted)),
+                Span::styled(format!("{w_caps}{w_diff}"), Style::default().fg(theme.text)),
+            ]),
+            Line::from(vec![
+                Span::styled("B: ", Style::default().fg(theme.muted)),
+                Span::styled(format!("{b_caps}{b_diff}"), Style::default().fg(theme.text)),
+            ]),
+        ]
+    };
+
+    let cap_block = Paragraph::new(cap_lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(theme.border))
+                .style(Style::default().bg(theme.panel_bg))
+                .title(" Alınan Taşlar "),
+        );
     frame.render_widget(cap_block, chunks[2]);
 
     // 3. Move history
@@ -872,6 +890,12 @@ fn render_sidebar(
             Span::styled(" ", Style::default()),
             Span::styled(format!("{b_san:<7}"), b_style),
         ]));
+    }
+    if hide_info {
+        move_lines = vec![Line::from(Span::styled(
+            "Hamle geçmişi gizli — hafızana güven",
+            Style::default().fg(theme.muted),
+        ))];
     }
     let max_visible = chunks[3].height.saturating_sub(2) as usize;
     let scroll = move_lines.len().saturating_sub(max_visible) as u16;
@@ -1386,6 +1410,22 @@ mod tests {
         let eclipse = render_to_string(&mut app, 120, 36);
         // The keybinding legend still mentions "Eval"; the bar panel itself must be gone.
         assert_eq!(eclipse.matches("Eval").count() + 1, classic.matches("Eval").count());
+    }
+
+    #[test]
+    fn hidden_info_mode_redacts_move_list_and_captures() {
+        let mut app = App::new(None);
+        app.menu.mode = termate_core::GameMode::Blindfold;
+        app.menu.opponent = OpponentKind::LocalTwoPlayer;
+        app.start_new_game();
+        for mv in ["e4", "d5", "exd5", "Qxd5"] {
+            app.game.rules.apply_san_or_uci(mv).unwrap();
+        }
+        let txt = render_to_string(&mut app, 120, 36);
+        assert!(txt.contains("Hamle geçmişi"));
+        assert!(txt.contains("alınan taşlar"));
+        assert!(!txt.contains("exd5"));
+        assert!(!txt.contains("Qxd5"));
     }
 
     #[test]

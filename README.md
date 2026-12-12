@@ -132,6 +132,8 @@ To use the optional Stockfish engine, install `stockfish` on your `PATH` (`sudo 
 
 The evaluation bar is intentionally unavailable in Eclipse, Blindfold, Atomic, Duck, Kung-Fu, and Protocol Run: those modes either hide information or use non-standard scoring, so a centipawn bar would leak hidden pieces or display misleading values. In P2P player games it defaults off for fair play; `eval_bar = "on"` opts in.
 
+While information is hidden (Eclipse from the first move, Blindfold after ply 4), the sidebar also redacts the SAN move list and captured-material panel, threat assist stops giving verdicts, move/capture flashes are suppressed on unseen squares, and `:export` is blocked until the game ends. The live commentator stays silent instead of feeding eval-based hints.
+
 ## License
 
 [MIT](LICENSE)
