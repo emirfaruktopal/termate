@@ -71,7 +71,7 @@ irm https://raw.githubusercontent.com/emirfaruktopal/termate/main/uninstall.ps1 
 ## Features
 
 - **Compile-wait puzzles (`termate wrap`):** Run a long shell command or build in the background while solving tactical puzzles under a live output banner.
-- **Built-in AI:** Alpha-beta + quiescence search with `Aggressive`, `Solid`, and `Chaotic` profiles across four difficulty levels.
+- **Built-in AI & Stockfish (UCI):** Built-in alpha-beta + quiescence search with `Aggressive`, `Solid`, and `Chaotic` profiles across four difficulty levels, plus optional **Stockfish (UCI)** engine support (auto-detected on `PATH`, mapped to Skill Level / Elo ratings, with `UCI_Chess960` support and automatic fallback).
 - **Half-block Staunton sprites:** Custom 24-bit pixel-art pieces with automatic fallback to Unicode or ASCII on compact terminals.
 - **Training tools:** Guess the GM Move (`G` or `termate guess`), playstyle DNA matching (`D`), threat assist (`a`), square-control heatmap (`H`), live commentator (`c`), and right-click planning marks.
 - **Serverless P2P multiplayer:** Host (`termate host`), join (`termate join <ticket>`), or spectate (`termate watch <ticket>`) matches over encrypted `iroh` QUIC streams with in-game `:say` chat.
@@ -82,6 +82,8 @@ irm https://raw.githubusercontent.com/emirfaruktopal/termate/main/uninstall.ps1 
 
 ```sh
 termate                         # Launch interactive TUI menu
+termate --engine stockfish      # Launch using external Stockfish UCI engine
+termate --stockfish /path/to/sf # Use a custom Stockfish binary path
 termate puzzle                  # Start tactical puzzle rush
 termate wrap cargo build        # Solve puzzles while a command runs
 termate guess [file.pgn]        # Guess the GM move (built-in or custom PGN)
@@ -99,7 +101,7 @@ termate uninstall [--purge]     # Remove binary (and optional config/stats with 
 | :--- | :--- |
 | `h/j/k/l`, Arrows, Left Click | Move cursor / select and move pieces |
 | Right Click | Toggle planning highlight on a square |
-| `:` | Open command/SAN bar (`:Nf3`, `:export svg`, `:delay 650`, `:update`, `:say hi`, `:dna`, `:resign`) |
+| `:` | Open command/SAN bar (`:Nf3`, `:engine stockfish`, `:stockfish <path>`, `:delay 650`, `:export svg`, `:update`, `:resign`) |
 | `p` / `t` | Cycle piece style / color theme |
 | `H` | Toggle square-control heatmap |
 | `a` / `c` / `s` | Toggle threat assist / commentator / audio |
@@ -118,9 +120,13 @@ muted = false
 commentator_enabled = true
 assist_enabled = true
 ai_move_delay_ms = 650
+ai_engine = "builtin" # builtin | stockfish
+# stockfish_path = "/usr/bin/stockfish"
 # light_sq_hex = "#c4a47c"
 # dark_sq_hex = "#765034"
 ```
+
+To use the optional Stockfish engine, install `stockfish` on your `PATH` (`sudo apt install stockfish`, `sudo pacman -S stockfish`, `brew install stockfish`, or `winget install Stockfish.Stockfish`) or point `:stockfish /path/to/stockfish` directly to the binary.
 
 ## License
 

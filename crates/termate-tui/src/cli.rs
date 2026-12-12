@@ -9,6 +9,12 @@ use std::path::PathBuf;
     about = "Living Terminal Chess — Shader TUI, Variant Arena, Puzzle Wrap & P2P"
 )]
 pub struct Cli {
+    /// Satranç motoru seçimi: builtin (dahili Rust AI) veya stockfish (UCI)
+    #[arg(long, value_name = "ENGINE")]
+    pub engine: Option<String>,
+    /// Özel Stockfish ikili dosya yolu
+    #[arg(long, value_name = "PATH")]
+    pub stockfish: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Option<Commands>,
 }

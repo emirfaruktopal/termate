@@ -3,8 +3,8 @@ use crate::effects::EffectsEngine;
 use crate::pieces::PieceStyle;
 use crate::theme::{Theme, THEMES};
 use termate_ai::{
-    evaluate_fen, find_move_for_rules, AiDifficulty, AiEngine, AiPersonality, EngineConfig,
-    SearchResult,
+    detect_stockfish_path, evaluate_fen, find_move_for_rules, stockfish_install_hint, AiDifficulty,
+    AiEngine, AiEngineKind, AiPersonality, EngineConfig, SearchResult, StockfishEngine,
 };
 use termate_audio::{AudioEngine, SoundKind};
 use termate_core::{
@@ -18,6 +18,7 @@ use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 
@@ -55,6 +56,7 @@ pub struct MenuConfig {
     pub selected_row: usize,
     pub mode: GameMode,
     pub opponent: OpponentKind,
+    pub engine_kind: AiEngineKind,
     pub player_side: Side,
     pub personality: AiPersonality,
     pub difficulty: AiDifficulty,
@@ -68,6 +70,7 @@ impl Default for MenuConfig {
             selected_row: 0,
             mode: GameMode::Classic,
             opponent: OpponentKind::Ai,
+            engine_kind: AiEngineKind::Builtin,
             player_side: Side::White,
             personality: AiPersonality::Aggressive,
             difficulty: AiDifficulty::Level2,
@@ -146,6 +149,7 @@ pub enum Action {
     AiMoveReady {
         gen_id: u64,
         result: Result<SearchResult, String>,
+        fallback_notice: Option<String>,
     },
     WrapLine(String),
     WrapFinished(i32),
@@ -171,6 +175,7 @@ pub struct PendingVariantAi {
 pub struct GameSession {
     pub rules: Box<dyn RuleSet>,
     pub opponent: OpponentKind,
+    pub engine_kind: AiEngineKind,
     pub player_side: Side,
     pub personality: AiPersonality,
     pub difficulty: AiDifficulty,
@@ -236,7 +241,16 @@ impl GameSession {
             "{} | {} — Space/Tıkla: Taş seç, Sağ Tık: İşaret, a: Asist, ':' komut",
             cfg.mode.short_label(),
             if effective_opp == OpponentKind::Ai {
-                cfg.personality.short_label()
+                if cfg.engine_kind == AiEngineKind::Stockfish
+                    && matches!(
+                        cfg.mode,
+                        GameMode::Classic | GameMode::Chess960 | GameMode::Blindfold
+                    )
+                {
+                    "Stockfish"
+                } else {
+                    cfg.personality.short_label()
+                }
             } else {
                 "Local 2P"
             }
@@ -245,6 +259,7 @@ impl GameSession {
         Self {
             rules,
             opponent: effective_opp,
+            engine_kind: cfg.engine_kind,
             player_side: effective_side,
             personality: cfg.personality,
             difficulty: cfg.difficulty,
@@ -294,6 +309,23 @@ impl GameSession {
             && !self.rules.outcome().is_over()
             && self.rules.turn() != self.player_side
             && self.review_ply.is_none()
+    }
+
+    pub fn uses_stockfish(&self) -> bool {
+        self.opponent == OpponentKind::Ai
+            && self.engine_kind == AiEngineKind::Stockfish
+            && matches!(
+                self.rules.mode(),
+                GameMode::Classic | GameMode::Chess960 | GameMode::Blindfold
+            )
+    }
+
+    pub fn active_ai_label(&self) -> &'static str {
+        if self.uses_stockfish() {
+            "Stockfish"
+        } else {
+            self.personality.short_label()
+        }
     }
 
     pub fn viewer_side(&self) -> Side {
@@ -349,6 +381,7 @@ pub struct App {
     pub available_update: Option<String>,
     pub update_in_progress: bool,
     pub update_notice: Option<String>,
+    pub stockfish_detected: Option<PathBuf>,
     action_tx: Option<mpsc::UnboundedSender<Action>>,
     next_gen_id: u64,
 }
@@ -367,10 +400,16 @@ impl App {
                 .map(|p| PlaystyleStats::load_from(&p))
                 .unwrap_or_default()
         };
+        let stockfish_detected = if cfg!(test) {
+            None
+        } else {
+            detect_stockfish_path(config.stockfish_path.as_deref())
+        };
 
         let menu = MenuConfig {
             theme_idx: config.theme_idx % THEMES.len(),
             piece_style: config.parsed_piece_style(),
+            engine_kind: config.parsed_ai_engine(),
             ..Default::default()
         };
 
@@ -409,8 +448,26 @@ impl App {
             available_update: None,
             update_in_progress: false,
             update_notice: None,
+            stockfish_detected,
             action_tx,
             next_gen_id: 2,
+        }
+    }
+
+    pub fn apply_cli_engine_overrides(&mut self, engine: Option<&str>, stockfish: Option<PathBuf>) {
+        if let Some(path) = stockfish {
+            let path_str = path.to_string_lossy().to_string();
+            self.config.stockfish_path = Some(path_str);
+            self.stockfish_detected = detect_stockfish_path(self.config.stockfish_path.as_deref());
+            if engine.is_none() {
+                self.menu.engine_kind = AiEngineKind::Stockfish;
+                self.game.engine_kind = AiEngineKind::Stockfish;
+            }
+        }
+        if let Some(eng) = engine {
+            let kind = AiEngineKind::from_config_str(eng);
+            self.menu.engine_kind = kind;
+            self.game.engine_kind = kind;
         }
     }
 
@@ -427,6 +484,7 @@ impl App {
         self.config.muted = self.audio.muted;
         self.config.commentator_enabled = self.commentator.enabled;
         self.config.assist_enabled = self.assist_enabled;
+        self.config.set_ai_engine(self.menu.engine_kind);
         self.config.save();
     }
 
@@ -506,7 +564,11 @@ impl App {
             Action::Net(evt) => self.handle_net_event(evt),
             Action::Key(key) => self.handle_key(key),
             Action::Mouse(mouse) => self.handle_mouse(mouse),
-            Action::AiMoveReady { gen_id, result } => {
+            Action::AiMoveReady {
+                gen_id,
+                result,
+                fallback_notice,
+            } => {
                 if gen_id != self.game.game_gen {
                     return;
                 }
@@ -520,6 +582,9 @@ impl App {
                         {
                             self.on_move_applied(&played, mover);
                             self.game.eval_cp = res.score_cp;
+                            if let Some(notice) = fallback_notice {
+                                self.game.status_msg = notice;
+                            }
                             if self.game.rules.mode() == GameMode::DuckChess
                                 && self
                                     .game
@@ -804,10 +869,28 @@ impl App {
                 self.menu.mode = all[next];
             }
             1 => {
-                self.menu.opponent = match self.menu.opponent {
-                    OpponentKind::Ai => OpponentKind::LocalTwoPlayer,
-                    _ => OpponentKind::Ai,
+                let idx = match (self.menu.opponent, self.menu.engine_kind) {
+                    (OpponentKind::Ai, AiEngineKind::Builtin) => 0,
+                    (OpponentKind::Ai, AiEngineKind::Stockfish) => 1,
+                    _ => 2,
                 };
+                match (idx + dir).rem_euclid(3) {
+                    0 => {
+                        self.menu.opponent = OpponentKind::Ai;
+                        self.menu.engine_kind = AiEngineKind::Builtin;
+                    }
+                    1 => {
+                        self.menu.opponent = OpponentKind::Ai;
+                        self.menu.engine_kind = AiEngineKind::Stockfish;
+                        if self.stockfish_detected.is_none() && !cfg!(test) {
+                            self.stockfish_detected =
+                                detect_stockfish_path(self.config.stockfish_path.as_deref());
+                        }
+                    }
+                    _ => {
+                        self.menu.opponent = OpponentKind::LocalTwoPlayer;
+                    }
+                }
             }
             2 => {
                 self.menu.player_side = self.menu.player_side.opposite();
@@ -1390,6 +1473,86 @@ impl App {
                     "Kaldırmak için oyundan çıkıp terminalde 'termate uninstall' (verilerle: --purge) çalıştırın."
                         .to_string();
             }
+            "engine" | "motor" => {
+                let sf_info = match &self.stockfish_detected {
+                    Some(p) => format!("hazır ({})", p.display()),
+                    None => format!("kurulu değil ({})", stockfish_install_hint()),
+                };
+                self.game.status_msg = format!(
+                    "Aktif motor: {} | Stockfish: {sf_info} — :engine stockfish|builtin",
+                    self.game.engine_kind.label()
+                );
+            }
+            cmd if cmd.starts_with("engine ") || cmd.starts_with("motor ") => {
+                let arg = cmd
+                    .split_once(' ')
+                    .map(|(_, r)| r.trim())
+                    .unwrap_or_default();
+                let kind = match arg {
+                    "stockfish" | "sf" | "uci" => Some(AiEngineKind::Stockfish),
+                    "builtin" | "rust" | "ai" => Some(AiEngineKind::Builtin),
+                    _ => None,
+                };
+                match kind {
+                    Some(k) => {
+                        self.menu.engine_kind = k;
+                        self.game.engine_kind = k;
+                        if k == AiEngineKind::Stockfish && self.stockfish_detected.is_none() && !cfg!(test) {
+                            self.stockfish_detected =
+                                detect_stockfish_path(self.config.stockfish_path.as_deref());
+                        }
+                        self.persist_config();
+                        if k == AiEngineKind::Stockfish && self.stockfish_detected.is_none() {
+                            self.game.status_msg = format!(
+                                "Motor Stockfish seçildi (ikili dosya bulunamadı: {}; şimdilik Dahili AI çalışır)",
+                                stockfish_install_hint()
+                            );
+                        } else if k == AiEngineKind::Stockfish
+                            && !matches!(
+                                self.game.rules.mode(),
+                                GameMode::Classic | GameMode::Chess960 | GameMode::Blindfold
+                            )
+                        {
+                            self.game.status_msg =
+                                "Motor Stockfish seçildi (özel varyantlarda Dahili AI kullanılır)"
+                                    .to_string();
+                        } else {
+                            self.game.status_msg =
+                                format!("Motor değiştirildi: {}", k.label());
+                        }
+                    }
+                    None => {
+                        self.game.status_msg =
+                            "Kullanım: :engine stockfish | :engine builtin".to_string();
+                    }
+                }
+            }
+            cmd if cmd.starts_with("stockfish ") => {
+                let raw_path = raw[10..].trim();
+                if raw_path.is_empty() {
+                    self.game.status_msg = "Kullanım: :stockfish /yol/stockfish".to_string();
+                    return;
+                }
+                match detect_stockfish_path(Some(raw_path)) {
+                    Some(resolved) => match StockfishEngine::probe(&resolved) {
+                        Ok(banner) => {
+                            self.config.stockfish_path =
+                                Some(resolved.to_string_lossy().to_string());
+                            self.stockfish_detected = Some(resolved);
+                            self.menu.engine_kind = AiEngineKind::Stockfish;
+                            self.game.engine_kind = AiEngineKind::Stockfish;
+                            self.persist_config();
+                            self.game.status_msg = format!("Stockfish bağlandı: {banner}");
+                        }
+                        Err(e) => {
+                            self.game.status_msg = format!("Stockfish doğrulanamadı: {e}");
+                        }
+                    },
+                    None => {
+                        self.game.status_msg = format!("Stockfish dosyası bulunamadı: {raw_path}");
+                    }
+                }
+            }
             "resign" => {
                 let loser = if self.game.opponent == OpponentKind::P2pPlayer {
                     self.game.player_side
@@ -1915,22 +2078,54 @@ impl App {
         self.game.ai_thinking = true;
         let fen = self.game.rules.current_fen();
         let gen_id = self.game.game_gen;
-        self.game.status_msg = format!("{} düşünüyor...", self.game.personality.short_label());
+        let use_stockfish = self.game.engine_kind == AiEngineKind::Stockfish;
+        let sf_path = if use_stockfish {
+            self.stockfish_detected
+                .clone()
+                .or_else(|| detect_stockfish_path(self.config.stockfish_path.as_deref()))
+        } else {
+            None
+        };
+        self.game.status_msg = format!("{} düşünüyor...", self.game.active_ai_label());
 
         tokio::spawn(async move {
             let started = Instant::now();
-            let result =
-                match tokio::task::spawn_blocking(move || AiEngine::find_best_move(&fen, cfg))
-                    .await
-                {
-                    Ok(res) => res,
-                    Err(e) => Err(format!("AI görevi iptal edildi: {e}")),
-                };
+            let (result, fallback_notice) = match tokio::task::spawn_blocking(move || {
+                if use_stockfish {
+                    match sf_path {
+                        Some(path) => match StockfishEngine::find_best_move(&path, &fen, cfg) {
+                            Ok(res) => (Ok(res), None),
+                            Err(sf_err) => (
+                                AiEngine::find_best_move(&fen, cfg),
+                                Some(format!("Stockfish hatası ({sf_err}) — Dahili AI kullanıldı")),
+                            ),
+                        },
+                        None => (
+                            AiEngine::find_best_move(&fen, cfg),
+                            Some(format!(
+                                "Stockfish bulunamadı ({}) — Dahili AI kullanılıyor",
+                                stockfish_install_hint()
+                            )),
+                        ),
+                    }
+                } else {
+                    (AiEngine::find_best_move(&fen, cfg), None)
+                }
+            })
+            .await
+            {
+                Ok(pair) => pair,
+                Err(e) => (Err(format!("AI görevi iptal edildi: {e}")), None),
+            };
             let remaining = remaining_ai_delay(target_delay, started.elapsed());
             if !remaining.is_zero() {
                 tokio::time::sleep(remaining).await;
             }
-            let _ = tx.send(Action::AiMoveReady { gen_id, result });
+            let _ = tx.send(Action::AiMoveReady {
+                gen_id,
+                result,
+                fallback_notice,
+            });
         });
     }
 }
@@ -2147,5 +2342,39 @@ mod tests {
             KeyEventKind::Repeat,
         ));
         assert_eq!(app.game.cursor.file, start_file + 2);
+    }
+
+    #[test]
+    fn menu_cycles_between_builtin_stockfish_and_local_2p() {
+        let mut app = App::new(None);
+        app.menu.selected_row = 1;
+        assert_eq!(app.menu.opponent, OpponentKind::Ai);
+        assert_eq!(app.menu.engine_kind, AiEngineKind::Builtin);
+
+        app.cycle_menu_option(1);
+        assert_eq!(app.menu.opponent, OpponentKind::Ai);
+        assert_eq!(app.menu.engine_kind, AiEngineKind::Stockfish);
+
+        app.cycle_menu_option(1);
+        assert_eq!(app.menu.opponent, OpponentKind::LocalTwoPlayer);
+
+        app.cycle_menu_option(1);
+        assert_eq!(app.menu.opponent, OpponentKind::Ai);
+        assert_eq!(app.menu.engine_kind, AiEngineKind::Builtin);
+
+        app.cycle_menu_option(-1);
+        assert_eq!(app.menu.opponent, OpponentKind::LocalTwoPlayer);
+    }
+
+    #[test]
+    fn engine_command_switches_engine_kind() {
+        let mut app = App::new(None);
+        app.execute_command("engine stockfish");
+        assert_eq!(app.menu.engine_kind, AiEngineKind::Stockfish);
+        assert_eq!(app.game.engine_kind, AiEngineKind::Stockfish);
+
+        app.execute_command("engine builtin");
+        assert_eq!(app.menu.engine_kind, AiEngineKind::Builtin);
+        assert_eq!(app.game.engine_kind, AiEngineKind::Builtin);
     }
 }

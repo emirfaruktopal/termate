@@ -255,6 +255,7 @@ async fn main() -> io::Result<()> {
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Action>();
     let mut app = App::new(Some(tx.clone()));
+    app.apply_cli_engine_overrides(cli.engine.as_deref(), cli.stockfish);
     spawn_update_checker(tx.clone());
 
     if let Some(p2p) = startup_p2p {

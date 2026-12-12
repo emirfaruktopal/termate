@@ -2,7 +2,8 @@ use crate::app::{format_eval_label, App, OpponentKind, Screen, PROMO_CHOICES};
 use crate::boss::render_boss_screen;
 use crate::pieces::{render_duck, render_piece, unicode_glyph};
 use crate::theme::{apply_heat_tint, blend_color, Theme, THEMES};
-use termate_core::{Coord, Piece, Side, TileEffect, Visibility};
+use termate_ai::AiEngineKind;
+use termate_core::{Coord, GameMode, Piece, Side, TileEffect, Visibility};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -130,15 +131,46 @@ fn render_menu(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         (
             "Rakip",
             match app.menu.opponent {
-                OpponentKind::Ai => "Yapay Zeka (Dahili Rust AI)".to_string(),
+                OpponentKind::Ai => match app.menu.engine_kind {
+                    AiEngineKind::Builtin => "Yapay Zeka (Dahili Rust AI)".to_string(),
+                    AiEngineKind::Stockfish => {
+                        if app.stockfish_detected.is_some() {
+                            "Stockfish (UCI • Hazır)".to_string()
+                        } else {
+                            "Stockfish (UCI • Kurulu değil)".to_string()
+                        }
+                    }
+                },
                 OpponentKind::LocalTwoPlayer => "Yerel 2 Oyuncu (Pass & Play)".to_string(),
                 OpponentKind::P2pPlayer => "P2P Rakip".to_string(),
                 OpponentKind::P2pSpectator => "P2P İzleyici".to_string(),
             },
         ),
         ("Tarafın", format!("{}", app.menu.player_side)),
-        ("AI Kişiliği", app.menu.personality.label().to_string()),
-        ("AI Zorluk", app.menu.difficulty.label().to_string()),
+        (
+            "AI Kişiliği",
+            if app.menu.opponent == OpponentKind::Ai
+                && app.menu.engine_kind == AiEngineKind::Stockfish
+                && matches!(
+                    app.menu.mode,
+                    GameMode::Classic | GameMode::Chess960 | GameMode::Blindfold
+                )
+            {
+                "Stockfish UCI (Elo/Skill)".to_string()
+            } else {
+                app.menu.personality.label().to_string()
+            },
+        ),
+        (
+            "AI Zorluk",
+            if app.menu.opponent == OpponentKind::Ai
+                && app.menu.engine_kind == AiEngineKind::Stockfish
+            {
+                app.menu.difficulty.stockfish_label().to_string()
+            } else {
+                app.menu.difficulty.label().to_string()
+            },
+        ),
         ("Taş Görünümü", app.menu.piece_style.label().to_string()),
         ("Renk Teması", THEMES[app.menu.theme_idx].name.to_string()),
         ("▶ OYUNU BAŞLAT", "[Enter / S / Tıkla]".to_string()),
@@ -655,16 +687,22 @@ fn render_sidebar(
             2 => "..",
             _ => "...",
         };
-        format!("{} düşünüyor{dots}", app.game.personality.short_label())
+        format!("{} düşünüyor{dots}", app.game.active_ai_label())
     } else {
         format!("Sıra: {}", view.turn)
     };
     let opp_line = match app.game.opponent {
-        OpponentKind::Ai => format!(
-            "AI: {} ({})",
-            app.game.personality.short_label(),
-            app.game.difficulty.label()
-        ),
+        OpponentKind::Ai => {
+            if app.game.uses_stockfish() {
+                format!("AI: Stockfish ({})", app.game.difficulty.stockfish_label())
+            } else {
+                format!(
+                    "AI: {} ({})",
+                    app.game.personality.short_label(),
+                    app.game.difficulty.label()
+                )
+            }
+        }
         OpponentKind::LocalTwoPlayer => "Mod: Yerel 2 Oyuncu".to_string(),
         OpponentKind::P2pPlayer => format!(
             "P2P Rakip • İzleyici: {}",
@@ -878,7 +916,7 @@ fn render_bottom_bar(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             Span::styled(&app.game.command_buf, Style::default().fg(theme.text)),
             Span::styled("█", Style::default().fg(theme.accent)),
             Span::styled(
-                "  (SAN: Nf3, O-O | komut: export svg/cast/pgn, delay <ms>, update, say <msg>, dna, quit)",
+                "  (SAN: Nf3, O-O | komut: engine stockfish, delay <ms>, export svg/cast/pgn, update, quit)",
                 Style::default().fg(theme.muted),
             ),
         ])

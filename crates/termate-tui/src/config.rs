@@ -3,6 +3,7 @@ use crate::theme::{Theme, THEMES};
 use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use termate_ai::AiEngineKind;
 
 /// Default artificial thinking delay (ms) so AI replies feel natural to follow.
 pub const DEFAULT_AI_MOVE_DELAY_MS: u64 = 650;
@@ -21,6 +22,8 @@ pub struct AppConfig {
     pub light_sq_hex: Option<String>,
     pub dark_sq_hex: Option<String>,
     pub ai_move_delay_ms: u64,
+    pub ai_engine: String,
+    pub stockfish_path: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -34,6 +37,8 @@ impl Default for AppConfig {
             light_sq_hex: None,
             dark_sq_hex: None,
             ai_move_delay_ms: DEFAULT_AI_MOVE_DELAY_MS,
+            ai_engine: AiEngineKind::Builtin.as_config_str().to_string(),
+            stockfish_path: None,
         }
     }
 }
@@ -86,6 +91,14 @@ impl AppConfig {
             PieceStyle::Minimal => "minimal",
         }
         .to_string();
+    }
+
+    pub fn parsed_ai_engine(&self) -> AiEngineKind {
+        AiEngineKind::from_config_str(&self.ai_engine)
+    }
+
+    pub fn set_ai_engine(&mut self, engine: AiEngineKind) {
+        self.ai_engine = engine.as_config_str().to_string();
     }
 
     pub fn resolved_theme(&self, theme_idx: usize) -> Theme {
@@ -146,5 +159,7 @@ mod tests {
         assert_eq!(decoded.theme_idx, 2);
         assert!(decoded.muted);
         assert_eq!(decoded.ai_move_delay_ms, DEFAULT_AI_MOVE_DELAY_MS);
+        assert_eq!(decoded.parsed_ai_engine(), AiEngineKind::Builtin);
+        assert!(decoded.stockfish_path.is_none());
     }
 }

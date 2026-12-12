@@ -1,5 +1,43 @@
 use serde::{Deserialize, Serialize};
 
+/// Selectable chess engine backend for standard turn-based modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum AiEngineKind {
+    #[default]
+    Builtin,
+    Stockfish,
+}
+
+impl AiEngineKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            AiEngineKind::Builtin => "Dahili Rust AI",
+            AiEngineKind::Stockfish => "Stockfish (UCI)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            AiEngineKind::Builtin => "Rust AI",
+            AiEngineKind::Stockfish => "Stockfish",
+        }
+    }
+
+    pub const fn as_config_str(self) -> &'static str {
+        match self {
+            AiEngineKind::Builtin => "builtin",
+            AiEngineKind::Stockfish => "stockfish",
+        }
+    }
+
+    pub fn from_config_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "stockfish" | "sf" | "uci" => AiEngineKind::Stockfish,
+            _ => AiEngineKind::Builtin,
+        }
+    }
+}
+
 /// AI play style profiles that alter evaluation weights and move selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AiPersonality {
@@ -70,6 +108,15 @@ impl AiDifficulty {
             AiDifficulty::Level2 => "Lv.2 Kulüp",
             AiDifficulty::Level3 => "Lv.3 Usta",
             AiDifficulty::Level4 => "Lv.4 Büyükusta",
+        }
+    }
+
+    pub const fn stockfish_label(self) -> &'static str {
+        match self {
+            AiDifficulty::Level1 => "Lv.1 Acemi (Skill 1)",
+            AiDifficulty::Level2 => "Lv.2 Kulüp (1500 Elo)",
+            AiDifficulty::Level3 => "Lv.3 Usta (2200 Elo)",
+            AiDifficulty::Level4 => "Lv.4 Büyükusta (Tam Güç)",
         }
     }
 
