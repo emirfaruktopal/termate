@@ -10,6 +10,35 @@ pub const DEFAULT_AI_MOVE_DELAY_MS: u64 = 650;
 /// Maximum configurable artificial AI move delay (ms).
 pub const MAX_AI_MOVE_DELAY_MS: u64 = 5_000;
 
+/// Controls when the live evaluation bar is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvalBarSetting {
+    /// Only in supported modes (Classic/Chess960), respecting fair-play defaults.
+    Auto,
+    /// In supported modes, even in P2P player games (never in hidden-info variants).
+    Always,
+    /// Never show the evaluation bar.
+    Never,
+}
+
+impl EvalBarSetting {
+    pub const fn as_config_str(self) -> &'static str {
+        match self {
+            EvalBarSetting::Auto => "auto",
+            EvalBarSetting::Always => "on",
+            EvalBarSetting::Never => "off",
+        }
+    }
+
+    pub fn from_config_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "on" | "always" | "acik" | "açık" => EvalBarSetting::Always,
+            "off" | "never" | "kapali" | "kapalı" => EvalBarSetting::Never,
+            _ => EvalBarSetting::Auto,
+        }
+    }
+}
+
 /// Persistent user configuration stored at `~/.config/termate/config.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -24,6 +53,7 @@ pub struct AppConfig {
     pub ai_move_delay_ms: u64,
     pub ai_engine: String,
     pub stockfish_path: Option<String>,
+    pub eval_bar: String,
 }
 
 impl Default for AppConfig {
@@ -39,6 +69,7 @@ impl Default for AppConfig {
             ai_move_delay_ms: DEFAULT_AI_MOVE_DELAY_MS,
             ai_engine: AiEngineKind::Builtin.as_config_str().to_string(),
             stockfish_path: None,
+            eval_bar: EvalBarSetting::Auto.as_config_str().to_string(),
         }
     }
 }
@@ -101,6 +132,14 @@ impl AppConfig {
         self.ai_engine = engine.as_config_str().to_string();
     }
 
+    pub fn parsed_eval_bar(&self) -> EvalBarSetting {
+        EvalBarSetting::from_config_str(&self.eval_bar)
+    }
+
+    pub fn set_eval_bar(&mut self, setting: EvalBarSetting) {
+        self.eval_bar = setting.as_config_str().to_string();
+    }
+
     pub fn resolved_theme(&self, theme_idx: usize) -> Theme {
         let mut theme = THEMES[theme_idx % THEMES.len()];
         if let Some(hex) = &self.light_sq_hex {
@@ -141,11 +180,13 @@ mod tests {
             ..Default::default()
         };
         cfg.set_piece_style(PieceStyle::HalfBlockLabeled);
+        cfg.set_eval_bar(EvalBarSetting::Always);
         let toml_str = toml::to_string_pretty(&cfg).unwrap();
         let decoded: AppConfig = toml::from_str(&toml_str).unwrap();
         assert_eq!(decoded, cfg);
         assert_eq!(decoded.ai_move_delay_ms, 850);
         assert_eq!(decoded.parsed_piece_style(), PieceStyle::HalfBlockLabeled);
+        assert_eq!(decoded.parsed_eval_bar(), EvalBarSetting::Always);
         assert_eq!(
             decoded.resolved_theme(1).light_sq,
             Color::Rgb(0xab, 0xcd, 0xef)
@@ -161,5 +202,22 @@ mod tests {
         assert_eq!(decoded.ai_move_delay_ms, DEFAULT_AI_MOVE_DELAY_MS);
         assert_eq!(decoded.parsed_ai_engine(), AiEngineKind::Builtin);
         assert!(decoded.stockfish_path.is_none());
+        assert_eq!(decoded.parsed_eval_bar(), EvalBarSetting::Auto);
+    }
+
+    #[test]
+    fn eval_bar_setting_parses_aliases() {
+        assert_eq!(
+            EvalBarSetting::from_config_str("on"),
+            EvalBarSetting::Always
+        );
+        assert_eq!(
+            EvalBarSetting::from_config_str(" Kapalı "),
+            EvalBarSetting::Never
+        );
+        assert_eq!(
+            EvalBarSetting::from_config_str("garbage"),
+            EvalBarSetting::Auto
+        );
     }
 }

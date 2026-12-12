@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, MAX_AI_MOVE_DELAY_MS};
+use crate::config::{AppConfig, EvalBarSetting, MAX_AI_MOVE_DELAY_MS};
 use crate::effects::EffectsEngine;
 use crate::pieces::PieceStyle;
 use crate::theme::{Theme, THEMES};
@@ -186,6 +186,8 @@ pub struct GameSession {
     pub flipped: bool,
     pub show_heatmap: bool,
     pub eval_cp: i32,
+    /// Per-game override for the evaluation bar (`None` = use config/policy).
+    pub eval_bar_override: Option<bool>,
     pub ai_thinking: bool,
     pub pending_ai: Option<PendingVariantAi>,
     pub game_gen: u64,
@@ -270,6 +272,7 @@ impl GameSession {
             flipped,
             show_heatmap: false,
             eval_cp: 0,
+            eval_bar_override: None,
             ai_thinking: false,
             pending_ai: None,
             game_gen,
@@ -326,6 +329,23 @@ impl GameSession {
         } else {
             self.personality.short_label()
         }
+    }
+
+    /// Whether a meaningful centipawn evaluation exists for this mode.
+    ///
+    /// Hidden-information variants (Eclipse, Blindfold) and non-standard rules
+    /// (Atomic, Duck, Kung-Fu, Protocol) must never surface a standard eval:
+    /// it would leak hidden pieces or show a heuristic score as if it were cp.
+    pub fn eval_supported(&self) -> bool {
+        matches!(self.rules.mode(), GameMode::Classic | GameMode::Chess960)
+    }
+
+    /// Fair-play default used by `eval_bar = "auto"`.
+    pub fn eval_default_visible(&self) -> bool {
+        matches!(
+            self.opponent,
+            OpponentKind::Ai | OpponentKind::P2pSpectator
+        )
     }
 
     pub fn viewer_side(&self) -> Side {
@@ -473,6 +493,60 @@ impl App {
 
     pub fn theme(&self) -> Theme {
         self.config.resolved_theme(self.theme_idx)
+    }
+
+    /// Resolves the effective eval-bar visibility for the current game.
+    ///
+    /// Hard rules come first: modes without a real centipawn evaluation never
+    /// show the bar, and history review hides it instead of showing a stale score.
+    pub fn eval_bar_visible(&self) -> bool {
+        if !self.game.eval_supported() || self.game.review_ply.is_some() {
+            return false;
+        }
+        if let Some(override_visible) = self.game.eval_bar_override {
+            return override_visible;
+        }
+        match self.config.parsed_eval_bar() {
+            EvalBarSetting::Always => true,
+            EvalBarSetting::Never => false,
+            EvalBarSetting::Auto => self.game.eval_default_visible(),
+        }
+    }
+
+    fn toggle_eval_bar(&mut self) {
+        if !self.game.eval_supported() {
+            let reason = match self.game.rules.mode() {
+                GameMode::EclipseFog | GameMode::Blindfold => {
+                    "Bu modda değerlendirme çubuğu kapalı (gizli bilgi sızdırır)"
+                }
+                _ => "Bu varyantta standart centipawn değerlendirmesi yok",
+            };
+            self.game.status_msg = reason.to_string();
+            return;
+        }
+        let next = !self.eval_bar_visible();
+        self.game.eval_bar_override = Some(next);
+        self.config.set_eval_bar(if next {
+            EvalBarSetting::Always
+        } else {
+            EvalBarSetting::Never
+        });
+        self.persist_config();
+        self.game.status_msg = if next {
+            "Değerlendirme çubuğu AÇIK (e / :eval ile kapat)".to_string()
+        } else {
+            "Değerlendirme çubuğu KAPALI (e / :eval ile aç)".to_string()
+        };
+    }
+
+    fn set_eval_bar_setting(&mut self, setting: EvalBarSetting) {
+        self.config.set_eval_bar(setting);
+        self.game.eval_bar_override = None;
+        self.persist_config();
+        self.game.status_msg = format!(
+            "Değerlendirme çubuğu ayarı: {} (auto: sadece uygun modlarda)",
+            setting.as_config_str()
+        );
     }
 
     fn persist_config(&mut self) {
@@ -1257,6 +1331,7 @@ impl App {
                     "Taktik Isı Haritası KAPALI".into()
                 };
             }
+            KeyCode::Char('e') => self.toggle_eval_bar(),
             KeyCode::Char('p') => {
                 self.piece_style = self.piece_style.next();
                 self.persist_config();
@@ -1417,6 +1492,23 @@ impl App {
             "assist" => {
                 self.assist_enabled = !self.assist_enabled;
                 self.persist_config();
+            }
+            "eval" | "evalbar" => self.toggle_eval_bar(),
+            cmd if cmd.starts_with("eval ") => {
+                let arg = cmd.split_once(' ').map(|(_, r)| r.trim()).unwrap_or_default();
+                let setting = match arg {
+                    "on" | "always" | "acik" | "açık" => Some(EvalBarSetting::Always),
+                    "off" | "never" | "kapali" | "kapalı" => Some(EvalBarSetting::Never),
+                    "auto" | "otomatik" => Some(EvalBarSetting::Auto),
+                    _ => None,
+                };
+                match setting {
+                    Some(setting) => self.set_eval_bar_setting(setting),
+                    None => {
+                        self.game.status_msg =
+                            "Kullanım: :eval (aç/kapa) | :eval on|off|auto".to_string();
+                    }
+                }
             }
             "roast" | "spiker" => {
                 self.commentator.enabled = !self.commentator.enabled;
@@ -1984,7 +2076,8 @@ impl App {
                             self.game.rules.apply_move(res.from, res.to, res.promotion)
                         {
                             self.on_move_applied(&played, ai_side);
-                            self.game.eval_cp = res.score_cp;
+                            // Variant engines return heuristic move scores, not centipawns.
+                            // Keep the static evaluation computed by `refresh_eval`.
                             if self.game.rules.mode() == GameMode::DuckChess
                                 && !self.game.rules.outcome().is_over()
                                 && self
@@ -2376,5 +2469,78 @@ mod tests {
         app.execute_command("engine builtin");
         assert_eq!(app.menu.engine_kind, AiEngineKind::Builtin);
         assert_eq!(app.game.engine_kind, AiEngineKind::Builtin);
+    }
+
+    #[test]
+    fn eval_bar_only_shows_in_standard_modes() {
+        let mut app = App::new(None);
+        // Default: Classic vs AI -> visible.
+        assert!(app.eval_bar_visible());
+
+        for mode in [
+            GameMode::EclipseFog,
+            GameMode::Blindfold,
+            GameMode::Atomic,
+            GameMode::DuckChess,
+            GameMode::KungFu,
+            GameMode::ProtocolRun,
+        ] {
+            app.menu.mode = mode;
+            app.start_new_game();
+            assert!(
+                !app.eval_bar_visible(),
+                "{mode:?} must never expose an evaluation bar"
+            );
+        }
+    }
+
+    #[test]
+    fn eval_bar_respects_opponent_config_and_review() {
+        let mut app = App::new(None);
+
+        // P2P players default to no engine assistance.
+        app.menu.opponent = OpponentKind::P2pPlayer;
+        app.start_new_game();
+        assert!(!app.eval_bar_visible());
+
+        // Explicit opt-in still works for P2P players.
+        app.config.set_eval_bar(EvalBarSetting::Always);
+        assert!(app.eval_bar_visible());
+
+        // ...but never leaks in hidden-info modes.
+        app.menu.mode = GameMode::EclipseFog;
+        app.start_new_game();
+        assert!(!app.eval_bar_visible());
+
+        // Review hides the bar instead of showing a stale score.
+        app.menu.mode = GameMode::Classic;
+        app.menu.opponent = OpponentKind::Ai;
+        app.start_new_game();
+        app.game.review_ply = Some(0);
+        assert!(!app.eval_bar_visible());
+    }
+
+    #[test]
+    fn eval_toggle_and_command_update_visibility() {
+        let mut app = App::new(None);
+        assert!(app.eval_bar_visible());
+        app.toggle_eval_bar();
+        assert!(!app.eval_bar_visible());
+        app.execute_command("eval");
+        assert!(app.eval_bar_visible());
+
+        app.execute_command("eval off");
+        assert!(!app.eval_bar_visible());
+        app.execute_command("eval on");
+        assert!(app.eval_bar_visible());
+        app.execute_command("eval auto");
+        assert!(app.eval_bar_visible());
+
+        // Hidden-info mode ignores the toggle and explains why.
+        app.menu.mode = GameMode::Blindfold;
+        app.start_new_game();
+        app.toggle_eval_bar();
+        assert!(!app.eval_bar_visible());
+        assert!(app.game.status_msg.contains("gizli bilgi"));
     }
 }
