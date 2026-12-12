@@ -4,6 +4,11 @@ use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Default artificial thinking delay (ms) so AI replies feel natural to follow.
+pub const DEFAULT_AI_MOVE_DELAY_MS: u64 = 650;
+/// Maximum configurable artificial AI move delay (ms).
+pub const MAX_AI_MOVE_DELAY_MS: u64 = 5_000;
+
 /// Persistent user configuration stored at `~/.config/termate/config.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -15,6 +20,7 @@ pub struct AppConfig {
     pub assist_enabled: bool,
     pub light_sq_hex: Option<String>,
     pub dark_sq_hex: Option<String>,
+    pub ai_move_delay_ms: u64,
 }
 
 impl Default for AppConfig {
@@ -27,6 +33,7 @@ impl Default for AppConfig {
             assist_enabled: true,
             light_sq_hex: None,
             dark_sq_hex: None,
+            ai_move_delay_ms: DEFAULT_AI_MOVE_DELAY_MS,
         }
     }
 }
@@ -117,16 +124,27 @@ mod tests {
         let mut cfg = AppConfig {
             theme_idx: 1,
             light_sq_hex: Some("#abcdef".to_string()),
+            ai_move_delay_ms: 850,
             ..Default::default()
         };
         cfg.set_piece_style(PieceStyle::HalfBlockLabeled);
         let toml_str = toml::to_string_pretty(&cfg).unwrap();
         let decoded: AppConfig = toml::from_str(&toml_str).unwrap();
         assert_eq!(decoded, cfg);
+        assert_eq!(decoded.ai_move_delay_ms, 850);
         assert_eq!(decoded.parsed_piece_style(), PieceStyle::HalfBlockLabeled);
         assert_eq!(
             decoded.resolved_theme(1).light_sq,
             Color::Rgb(0xab, 0xcd, 0xef)
         );
+    }
+
+    #[test]
+    fn legacy_config_without_ai_delay_uses_default() {
+        let legacy = "theme_idx = 2\nmuted = true\n";
+        let decoded: AppConfig = toml::from_str(legacy).unwrap();
+        assert_eq!(decoded.theme_idx, 2);
+        assert!(decoded.muted);
+        assert_eq!(decoded.ai_move_delay_ms, DEFAULT_AI_MOVE_DELAY_MS);
     }
 }

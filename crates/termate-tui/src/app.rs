@@ -1,4 +1,4 @@
-use crate::config::AppConfig;
+use crate::config::{AppConfig, MAX_AI_MOVE_DELAY_MS};
 use crate::effects::EffectsEngine;
 use crate::pieces::PieceStyle;
 use crate::theme::{Theme, THEMES};
@@ -16,7 +16,7 @@ use termate_core::{
 use termate_net::{P2pCommand, P2pEvent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,7 +148,22 @@ pub enum Action {
     WrapLine(String),
     WrapFinished(i32),
     Net(P2pEvent),
+    UpdateAvailable(String),
+    UpdateFinished(Result<String, String>),
     Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingAiKind {
+    VariantMove,
+    DuckPlacement,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PendingVariantAi {
+    pub gen_id: u64,
+    pub due_at: Instant,
+    pub kind: PendingAiKind,
 }
 
 pub struct GameSession {
@@ -165,6 +180,7 @@ pub struct GameSession {
     pub show_heatmap: bool,
     pub eval_cp: i32,
     pub ai_thinking: bool,
+    pub pending_ai: Option<PendingVariantAi>,
     pub game_gen: u64,
     pub review_ply: Option<usize>,
     pub command_mode: bool,
@@ -238,6 +254,7 @@ impl GameSession {
             show_heatmap: false,
             eval_cp: 0,
             ai_thinking: false,
+            pending_ai: None,
             game_gen,
             review_ply: None,
             command_mode: false,
@@ -327,6 +344,9 @@ pub struct App {
     pub tick_count: u64,
     pub should_quit: bool,
     pub last_area: Rect,
+    pub available_update: Option<String>,
+    pub update_in_progress: bool,
+    pub update_notice: Option<String>,
     action_tx: Option<mpsc::UnboundedSender<Action>>,
     next_gen_id: u64,
 }
@@ -384,6 +404,9 @@ impl App {
             tick_count: 0,
             should_quit: false,
             last_area: Rect::default(),
+            available_update: None,
+            update_in_progress: false,
+            update_notice: None,
             action_tx,
             next_gen_id: 2,
         }
@@ -442,6 +465,19 @@ impl App {
                             }
                         }
                     }
+
+                    if let Some(pending) = self.game.pending_ai {
+                        if pending.gen_id != self.game.game_gen {
+                            self.game.pending_ai = None;
+                            self.game.ai_thinking = false;
+                        } else if self.game.review_ply.is_none()
+                            && Instant::now() >= pending.due_at
+                        {
+                            self.game.pending_ai = None;
+                            self.game.ai_thinking = false;
+                            self.execute_variant_ai(pending.kind);
+                        }
+                    }
                 }
             }
             Action::Quit => {
@@ -498,7 +534,54 @@ impl App {
                     }
                 }
             }
+            Action::UpdateAvailable(tag) => {
+                if self.available_update.as_deref() != Some(tag.as_str()) {
+                    self.available_update = Some(tag.clone());
+                    if self.screen == Screen::Playing && !self.game.ai_thinking {
+                        self.game.status_msg = format!(
+                            "Yeni sürüm mevcut: {tag}! Güncellemek için :update yazın."
+                        );
+                    }
+                }
+            }
+            Action::UpdateFinished(res) => {
+                self.update_in_progress = false;
+                match res {
+                    Ok(msg) => {
+                        self.available_update = None;
+                        let notice = format!("{msg} Yeni sürüm için yeniden başlatın (:q).");
+                        self.update_notice = Some(notice.clone());
+                        self.game.status_msg = notice;
+                    }
+                    Err(e) => {
+                        let notice = format!("Güncelleme başarısız: {e}");
+                        self.update_notice = Some(notice.clone());
+                        self.game.status_msg = notice;
+                    }
+                }
+            }
         }
+    }
+
+    pub fn trigger_self_update(&mut self) {
+        if self.update_in_progress {
+            let msg = "Güncelleme zaten devam ediyor...".to_string();
+            self.update_notice = Some(msg.clone());
+            self.game.status_msg = msg;
+            return;
+        }
+        let Some(tx) = self.action_tx.clone() else {
+            self.game.status_msg = "Güncelleme arka plan kanalı hazır değil".to_string();
+            return;
+        };
+        self.update_in_progress = true;
+        let msg = "Güncelleme kontrol ediliyor ve indiriliyor...".to_string();
+        self.update_notice = Some(msg.clone());
+        self.game.status_msg = msg;
+        tokio::task::spawn_blocking(move || {
+            let res = crate::manage::perform_self_update(false);
+            let _ = tx.send(Action::UpdateFinished(res));
+        });
     }
 
     pub fn start_new_game(&mut self) {
@@ -702,6 +785,7 @@ impl App {
                 self.return_screen = Screen::Menu;
                 self.screen = Screen::DnaModal;
             }
+            KeyCode::Char('u') | KeyCode::Char('U') => self.trigger_self_update(),
             _ => {}
         }
     }
@@ -1121,8 +1205,7 @@ impl App {
                         self.game.review_ply = None;
                         self.game.selected = None;
                         self.game.legal_targets.clear();
-                        self.game.game_gen += 1;
-                        self.game.ai_thinking = false;
+                        self.cancel_pending_ai();
                         self.refresh_eval();
                         self.game.status_msg =
                             format!("Zaman çizgisi {ply}. hamleden dallandırıldı!");
@@ -1216,8 +1299,7 @@ impl App {
             }
         }
         if undone > 0 {
-            self.game.game_gen += 1;
-            self.game.ai_thinking = false;
+            self.cancel_pending_ai();
             self.game.selected = None;
             self.game.legal_targets.clear();
             self.refresh_eval();
@@ -1272,6 +1354,37 @@ impl App {
                 self.theme_idx = (self.theme_idx + 1) % THEMES.len();
                 self.persist_config();
             }
+            "delay" => {
+                self.game.status_msg = format!(
+                    "AI gecikmesi: {}ms (değiştirmek için :delay <ms>, kapatmak için :delay 0)",
+                    self.config.ai_move_delay_ms
+                );
+            }
+            cmd if cmd.starts_with("delay ") => {
+                let raw_val = cmd["delay ".len()..].trim();
+                match raw_val.parse::<u64>() {
+                    Ok(raw_ms) => {
+                        let clamped = raw_ms.min(MAX_AI_MOVE_DELAY_MS);
+                        self.config.ai_move_delay_ms = clamped;
+                        self.persist_config();
+                        self.game.status_msg = if clamped == 0 {
+                            "AI gecikmesi kapatıldı (0ms)".to_string()
+                        } else {
+                            format!("AI gecikmesi {clamped}ms olarak ayarlandı")
+                        };
+                    }
+                    Err(_) => {
+                        self.game.status_msg =
+                            "Geçersiz gecikme değeri. Örnek: :delay 650 veya :delay 0".to_string();
+                    }
+                }
+            }
+            "update" | "upgrade" | "guncelle" | "güncelle" => self.trigger_self_update(),
+            "uninstall" | "kaldir" | "kaldır" => {
+                self.game.status_msg =
+                    "Kaldırmak için oyundan çıkıp terminalde 'termate uninstall' (verilerle: --purge) çalıştırın."
+                        .to_string();
+            }
             "resign" => {
                 let loser = if self.game.opponent == OpponentKind::P2pPlayer {
                     self.game.player_side
@@ -1279,6 +1392,7 @@ impl App {
                     self.game.rules.turn()
                 };
                 self.game.rules.resign(loser);
+                self.cancel_pending_ai();
                 if let Some(tx) = &self.game.p2p_tx {
                     let _ = tx.send(P2pCommand::SendResign { loser });
                 }
@@ -1658,6 +1772,112 @@ impl App {
         self.game.eval_cp = evaluate_fen(&fen, mode);
     }
 
+    fn cancel_pending_ai(&mut self) {
+        self.game.game_gen += 1;
+        self.game.ai_thinking = false;
+        self.game.pending_ai = None;
+    }
+
+    fn ai_delay_seed(&self) -> u64 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(0);
+        self.tick_count ^ self.game.game_gen.wrapping_mul(31) ^ nanos
+    }
+
+    fn schedule_variant_ai(&mut self, kind: PendingAiKind, delay: Duration, status_msg: String) {
+        self.game.ai_thinking = true;
+        self.game.pending_ai = Some(PendingVariantAi {
+            gen_id: self.game.game_gen,
+            due_at: Instant::now() + delay,
+            kind,
+        });
+        self.game.status_msg = status_msg;
+    }
+
+    fn execute_variant_ai(&mut self, kind: PendingAiKind) {
+        if !self.game.is_ai_turn() {
+            return;
+        }
+        let cfg = EngineConfig {
+            personality: self.game.personality,
+            difficulty: self.game.difficulty,
+            mode: self.game.rules.mode(),
+        };
+        let ai_side = self.game.rules.turn();
+
+        match kind {
+            PendingAiKind::VariantMove => {
+                match find_move_for_rules(self.game.rules.as_ref(), ai_side, cfg) {
+                    Ok(res) => {
+                        self.game.last_ai_nodes = Some((res.depth, res.nodes));
+                        if let Ok(played) =
+                            self.game.rules.apply_move(res.from, res.to, res.promotion)
+                        {
+                            self.on_move_applied(&played, ai_side);
+                            self.game.eval_cp = res.score_cp;
+                            if self.game.rules.mode() == GameMode::DuckChess
+                                && !self.game.rules.outcome().is_over()
+                                && self
+                                    .game
+                                    .rules
+                                    .view_for(self.game.viewer_side())
+                                    .awaiting_duck_placement
+                            {
+                                let duck_delay =
+                                    compute_duck_step_delay(self.config.ai_move_delay_ms);
+                                if duck_delay.is_zero() {
+                                    self.execute_variant_ai(PendingAiKind::DuckPlacement);
+                                } else {
+                                    let msg = format!(
+                                        "{} ördeği yerleştiriyor...",
+                                        self.game.personality.short_label()
+                                    );
+                                    self.schedule_variant_ai(
+                                        PendingAiKind::DuckPlacement,
+                                        duck_delay,
+                                        msg,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.game.status_msg = format!("AI hatası: {e}");
+                    }
+                }
+            }
+            PendingAiKind::DuckPlacement => {
+                if self.game.rules.mode() != GameMode::DuckChess
+                    || self.game.rules.outcome().is_over()
+                    || !self
+                        .game
+                        .rules
+                        .view_for(self.game.viewer_side())
+                        .awaiting_duck_placement
+                {
+                    return;
+                }
+                if let Ok(duck_res) = find_move_for_rules(self.game.rules.as_ref(), ai_side, cfg) {
+                    if self
+                        .game
+                        .rules
+                        .apply_move(duck_res.from, duck_res.to, None)
+                        .is_ok()
+                    {
+                        self.audio.play(SoundKind::Duck);
+                        self.commentator.react_to_duck(&duck_res.to.to_algebraic());
+                        let rect = self.hit.rect_of(duck_res.to, self.game.flipped);
+                        self.effects.on_move(rect);
+                        self.game.status_msg =
+                            format!("AI hamlesini yaptı ve Ördeği {}'e koydu", duck_res.to);
+                    }
+                }
+            }
+        }
+    }
+
     fn maybe_dispatch_ai(&mut self) {
         if !self.game.is_ai_turn() || self.game.ai_thinking {
             return;
@@ -1668,48 +1888,18 @@ impl App {
             difficulty: self.game.difficulty,
             mode: self.game.rules.mode(),
         };
+        let target_delay =
+            compute_target_ai_delay(self.config.ai_move_delay_ms, self.ai_delay_seed());
 
         if !matches!(
             cfg.mode,
             GameMode::Classic | GameMode::Chess960 | GameMode::Blindfold
         ) {
-            let ai_side = self.game.rules.turn();
-            match find_move_for_rules(self.game.rules.as_ref(), ai_side, cfg) {
-                Ok(res) => {
-                    self.game.last_ai_nodes = Some((res.depth, res.nodes));
-                    if let Ok(played) =
-                        self.game.rules.apply_move(res.from, res.to, res.promotion)
-                    {
-                        self.on_move_applied(&played, ai_side);
-                        self.game.eval_cp = res.score_cp;
-                        if self.game.rules.mode() == GameMode::DuckChess
-                            && self
-                                .game
-                                .rules
-                                .view_for(self.game.viewer_side())
-                                .awaiting_duck_placement
-                        {
-                            if let Ok(duck_res) =
-                                find_move_for_rules(self.game.rules.as_ref(), ai_side, cfg)
-                            {
-                                let _ = self.game.rules.apply_move(
-                                    duck_res.from,
-                                    duck_res.to,
-                                    None,
-                                );
-                                self.audio.play(SoundKind::Duck);
-                                self.commentator.react_to_duck(&duck_res.to.to_algebraic());
-                                let rect = self.hit.rect_of(duck_res.to, self.game.flipped);
-                                self.effects.on_move(rect);
-                                self.game.status_msg =
-                                    format!("AI hamlesini yaptı ve Ördeği {}'e koydu", duck_res.to);
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    self.game.status_msg = format!("AI hatası: {e}");
-                }
+            if target_delay.is_zero() {
+                self.execute_variant_ai(PendingAiKind::VariantMove);
+            } else {
+                let msg = format!("{} düşünüyor...", self.game.personality.short_label());
+                self.schedule_variant_ai(PendingAiKind::VariantMove, target_delay, msg);
             }
             return;
         }
@@ -1722,11 +1912,52 @@ impl App {
         let gen_id = self.game.game_gen;
         self.game.status_msg = format!("{} düşünüyor...", self.game.personality.short_label());
 
-        tokio::task::spawn_blocking(move || {
-            let result = AiEngine::find_best_move(&fen, cfg);
+        tokio::spawn(async move {
+            let started = Instant::now();
+            let result =
+                match tokio::task::spawn_blocking(move || AiEngine::find_best_move(&fen, cfg))
+                    .await
+                {
+                    Ok(res) => res,
+                    Err(e) => Err(format!("AI görevi iptal edildi: {e}")),
+                };
+            let remaining = remaining_ai_delay(target_delay, started.elapsed());
+            if !remaining.is_zero() {
+                tokio::time::sleep(remaining).await;
+            }
             let _ = tx.send(Action::AiMoveReady { gen_id, result });
         });
     }
+}
+
+/// Computes an artificial target delay around `base_ms` with a slight organic jitter.
+pub(crate) fn compute_target_ai_delay(base_ms: u64, seed: u64) -> Duration {
+    if base_ms == 0 {
+        return Duration::ZERO;
+    }
+    let clamped = base_ms.min(MAX_AI_MOVE_DELAY_MS);
+    let jitter_span = (clamped / 4).min(150);
+    if jitter_span == 0 {
+        return Duration::from_millis(clamped);
+    }
+    let range = jitter_span * 2 + 1;
+    let offset = (seed % range) as i64 - jitter_span as i64;
+    let target = (clamped as i64 + offset).max(0) as u64;
+    Duration::from_millis(target)
+}
+
+/// Computes the shorter pause between a DuckChess piece move and duck placement.
+pub(crate) fn compute_duck_step_delay(base_ms: u64) -> Duration {
+    if base_ms == 0 {
+        return Duration::ZERO;
+    }
+    let clamped = base_ms.min(MAX_AI_MOVE_DELAY_MS);
+    Duration::from_millis((clamped / 2).clamp(200, 450))
+}
+
+/// Returns any extra sleep needed after the engine already searched for `elapsed`.
+pub(crate) fn remaining_ai_delay(target: Duration, elapsed: Duration) -> Duration {
+    target.saturating_sub(elapsed)
 }
 
 fn rect_contains(rect: Rect, x: u16, y: u16) -> bool {
@@ -1754,5 +1985,121 @@ pub fn format_eval_label(cp: i32, outcome: GameOutcome) -> String {
         } else {
             "0.0".to_string()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ai_delay_zero_disables_delay() {
+        assert_eq!(compute_target_ai_delay(0, 123), Duration::ZERO);
+        assert_eq!(compute_duck_step_delay(0), Duration::ZERO);
+    }
+
+    #[test]
+    fn ai_delay_default_stays_in_natural_window() {
+        for seed in 0..50u64 {
+            let d = compute_target_ai_delay(650, seed);
+            assert!(
+                d >= Duration::from_millis(500) && d <= Duration::from_millis(800),
+                "unexpected delay {d:?} for seed {seed}"
+            );
+        }
+        assert_eq!(compute_duck_step_delay(650), Duration::from_millis(325));
+    }
+
+    #[test]
+    fn remaining_delay_subtracts_engine_think_time() {
+        assert_eq!(
+            remaining_ai_delay(Duration::from_millis(650), Duration::from_millis(100)),
+            Duration::from_millis(550)
+        );
+        assert_eq!(
+            remaining_ai_delay(Duration::from_millis(650), Duration::from_millis(900)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn variant_ai_waits_for_due_time_and_undo_cancels_pending_ai() {
+        let mut app = App::new(None);
+        app.menu.mode = GameMode::Atomic;
+        app.menu.opponent = OpponentKind::Ai;
+        app.menu.player_side = Side::White;
+        app.start_new_game();
+
+        app.execute_command("e2e4");
+        assert_eq!(app.game.rules.history().len(), 1);
+        assert!(app.game.ai_thinking);
+        assert!(app.game.pending_ai.is_some());
+
+        app.perform_undo();
+        assert_eq!(app.game.rules.history().len(), 0);
+        assert!(!app.game.ai_thinking);
+        assert!(app.game.pending_ai.is_none());
+    }
+
+    #[test]
+    fn variant_ai_executes_when_due_on_tick() {
+        let mut app = App::new(None);
+        app.menu.mode = GameMode::Atomic;
+        app.menu.opponent = OpponentKind::Ai;
+        app.menu.player_side = Side::White;
+        app.start_new_game();
+
+        app.execute_command("e2e4");
+        assert_eq!(app.game.rules.history().len(), 1);
+
+        let pending = app.game.pending_ai.as_mut().expect("pending variant AI");
+        pending.due_at = Instant::now() - Duration::from_millis(5);
+        app.handle_action(Action::Tick);
+
+        assert_eq!(app.game.rules.history().len(), 2);
+        assert!(!app.game.ai_thinking);
+        assert!(app.game.pending_ai.is_none());
+    }
+
+    #[test]
+    fn delay_command_updates_and_clamps_config() {
+        let mut app = App::new(None);
+        app.execute_command("delay 800");
+        assert_eq!(app.config.ai_move_delay_ms, 800);
+
+        app.execute_command("delay 0");
+        assert_eq!(app.config.ai_move_delay_ms, 0);
+
+        app.execute_command("delay 99999");
+        assert_eq!(app.config.ai_move_delay_ms, MAX_AI_MOVE_DELAY_MS);
+    }
+
+    #[test]
+    fn update_available_sets_notification_and_updates_playing_status() {
+        let mut app = App::new(None);
+        app.screen = Screen::Playing;
+        app.game.ai_thinking = false;
+
+        app.handle_action(Action::UpdateAvailable("v0.2.0".to_string()));
+        assert_eq!(app.available_update.as_deref(), Some("v0.2.0"));
+        assert!(app.game.status_msg.contains("v0.2.0"));
+        assert!(app.game.status_msg.contains(":update"));
+    }
+
+    #[test]
+    fn update_finished_clears_available_update_and_sets_notice() {
+        let mut app = App::new(None);
+        app.available_update = Some("v0.2.0".to_string());
+        app.update_in_progress = true;
+
+        app.handle_action(Action::UpdateFinished(Ok(
+            "termate v0.2.0 sürümüne güncellendi.".to_string(),
+        )));
+        assert!(!app.update_in_progress);
+        assert!(app.available_update.is_none());
+        assert!(app
+            .update_notice
+            .as_deref()
+            .is_some_and(|n| n.contains("v0.2.0") && n.contains(":q")));
     }
 }

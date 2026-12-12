@@ -3,6 +3,7 @@ mod boss;
 mod cli;
 mod config;
 mod effects;
+mod manage;
 mod pieces;
 mod theme;
 mod ui;
@@ -108,6 +109,20 @@ fn forward_p2p_events(
     });
 }
 
+fn spawn_update_checker(tx: mpsc::UnboundedSender<Action>) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(30 * 60));
+        loop {
+            interval.tick().await;
+            if let Ok(Some(tag)) = tokio::task::spawn_blocking(manage::check_for_update).await {
+                if tx.send(Action::UpdateAvailable(tag)).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+}
+
 #[tokio::main]
 async fn main() -> io::Result<()> {
     let cli = Cli::parse();
@@ -170,6 +185,60 @@ async fn main() -> io::Result<()> {
                 }
             }
         }
+        Some(Commands::Install { dir }) => {
+            match manage::perform_install(dir) {
+                Ok(msg) => println!("{msg}"),
+                Err(e) => {
+                    eprintln!("Kurulum hatası: {e}");
+                    std::process::exit(1);
+                }
+            }
+            return Ok(());
+        }
+        Some(Commands::Update { check, force }) => {
+            if check {
+                let repo = manage::configured_repo();
+                match manage::fetch_latest_tag(&repo) {
+                    Ok(raw) => {
+                        let latest = manage::normalize_tag(&raw);
+                        if manage::is_newer_version(manage::CURRENT_VERSION, &latest) {
+                            println!(
+                                "Yeni sürüm mevcut: {latest} (mevcut: v{}). Güncellemek için: termate update",
+                                manage::CURRENT_VERSION
+                            );
+                        } else {
+                            println!(
+                                "termate v{} güncel (son sürüm: {latest}).",
+                                manage::CURRENT_VERSION
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("Güncelleme kontrolü başarısız: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                match manage::perform_self_update(force) {
+                    Ok(msg) => println!("{msg}"),
+                    Err(e) => {
+                        eprintln!("Güncelleme hatası: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        Some(Commands::Uninstall { yes, purge }) => {
+            match manage::perform_uninstall(yes, purge) {
+                Ok(msg) => println!("{msg}"),
+                Err(e) => {
+                    eprintln!("Kaldırma hatası: {e}");
+                    std::process::exit(1);
+                }
+            }
+            return Ok(());
+        }
         other => deferred_cmd = other,
     }
 
@@ -186,6 +255,7 @@ async fn main() -> io::Result<()> {
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Action>();
     let mut app = App::new(Some(tx.clone()));
+    spawn_update_checker(tx.clone());
 
     if let Some(p2p) = startup_p2p {
         match p2p {
@@ -236,7 +306,14 @@ async fn main() -> io::Result<()> {
                     app.open_guess_gm(None);
                 }
             }
-            Some(Commands::Host { .. } | Commands::Join { .. } | Commands::Watch { .. }) => {}
+            Some(
+                Commands::Host { .. }
+                | Commands::Join { .. }
+                | Commands::Watch { .. }
+                | Commands::Install { .. }
+                | Commands::Update { .. }
+                | Commands::Uninstall { .. },
+            ) => {}
         }
     }
 

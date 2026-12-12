@@ -44,6 +44,31 @@ pub enum Commands {
         /// Host tarafından verilen termate1_... oda bileti
         ticket: String,
     },
+    /// termate ikili dosyasını PATH kurulum dizinine kur/kopyala
+    Install {
+        /// Özel hedef kurulum dizini (varsayılan: ~/.local/bin)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Yeni sürümü kontrol et ve GitHub Releases üzerinden güncelle
+    #[command(visible_alias = "upgrade")]
+    Update {
+        /// Sadece yeni sürüm olup olmadığını kontrol et, indirme yapma
+        #[arg(long)]
+        check: bool,
+        /// Aynı sürümde olsa bile yeniden indirip kur
+        #[arg(long)]
+        force: bool,
+    },
+    /// Kurulu termate uygulamasını sistemden kaldır
+    Uninstall {
+        /// Onay sormadan doğrudan kaldır
+        #[arg(short = 'y', long)]
+        yes: bool,
+        /// Ayar (~/.config/termate) ve istatistik dosyalarını da sil
+        #[arg(long)]
+        purge: bool,
+    },
 }
 
 pub fn parse_p2p_mode(s: &str) -> GameMode {

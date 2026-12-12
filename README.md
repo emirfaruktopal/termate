@@ -30,6 +30,34 @@ cargo install --git https://github.com/emirfaruktopal/termate termate-tui
 
 On Debian/Ubuntu, building from source requires `libasound2-dev` and `pkg-config`.
 
+### Updating
+
+`termate` checks for new releases in the background at startup and notifies you in the menu or in-game bar when an update is available. Update directly from the app (`U` in the menu or `:update` in-game) or from the shell:
+
+```sh
+termate update         # Download and install the latest release
+termate update --check # Check if a newer release exists
+```
+
+### Uninstalling
+
+```sh
+termate uninstall          # Remove the binary (prompts for confirmation)
+termate uninstall --purge  # Also remove ~/.config/termate and local stats
+```
+
+Or via standalone uninstall scripts:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/emirfaruktopal/termate/main/uninstall.sh | sh
+```
+
+Pass `--purge` (or `TERMATE_PURGE=1`) to also remove saved config and stats. On Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/emirfaruktopal/termate/main/uninstall.ps1 | iex
+```
+
 ## Game Modes
 
 - **Classic & Chess960:** Full FIDE rules, Scharnagl 0–959 setups, ECO opening recognition, live evaluation bar, and history scrubbing (`[` / `]`, `Enter` to branch from any ply).
@@ -60,6 +88,9 @@ termate guess [file.pgn]        # Guess the GM move (built-in or custom PGN)
 termate host --mode eclipse     # Host P2P room (classic, chess960, eclipse, atomic, duck)
 termate join <termate1_ticket>  # Join a P2P room as player
 termate watch <termate1_ticket> # Join a P2P room as spectator
+termate install [--dir <path>]  # Install binary into PATH directory (~/.local/bin)
+termate update [--check]        # Check or self-update to the latest release
+termate uninstall [--purge]     # Remove binary (and optional config/stats with --purge)
 ```
 
 ## Keybindings
@@ -68,7 +99,7 @@ termate watch <termate1_ticket> # Join a P2P room as spectator
 | :--- | :--- |
 | `h/j/k/l`, Arrows, Left Click | Move cursor / select and move pieces |
 | Right Click | Toggle planning highlight on a square |
-| `:` | Open command/SAN bar (`:Nf3`, `:export svg`, `:say hi`, `:dna`, `:resign`) |
+| `:` | Open command/SAN bar (`:Nf3`, `:export svg`, `:delay 650`, `:update`, `:say hi`, `:dna`, `:resign`) |
 | `p` / `t` | Cycle piece style / color theme |
 | `H` | Toggle square-control heatmap |
 | `a` / `c` / `s` | Toggle threat assist / commentator / audio |
@@ -86,6 +117,7 @@ piece_style = "halfblock" # halfblock | labeled | unicode | minimal
 muted = false
 commentator_enabled = true
 assist_enabled = true
+ai_move_delay_ms = 650
 # light_sq_hex = "#c4a47c"
 # dark_sq_hex = "#765034"
 ```

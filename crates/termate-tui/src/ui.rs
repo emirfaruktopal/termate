@@ -65,11 +65,12 @@ fn fill_bg(buf: &mut Buffer, area: Rect, bg: Color) {
 fn render_menu(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
     app.hit.menu_rows.clear();
 
+    let has_update_banner = app.update_notice.is_some() || app.available_update.is_some();
     let outer = centered_rect(area, 76.min(area.width), 28.min(area.height));
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(8),
+            Constraint::Length(if has_update_banner { 9 } else { 8 }),
             Constraint::Min(14),
             Constraint::Length(3),
         ])
@@ -90,6 +91,24 @@ fn render_menu(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         "Living Terminal Chess • Shader TUI • Built-in Personality AI",
         Style::default().fg(theme.muted),
     )));
+    if let Some(notice) = &app.update_notice {
+        banner_lines.push(Line::from(Span::styled(
+            notice.clone(),
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        )));
+    } else if let Some(ver) = &app.available_update {
+        banner_lines.push(Line::from(Span::styled(
+            format!(
+                "Yeni sürüm mevcut: {ver} (mevcut: v{}) — [U] ile güncelle",
+                crate::manage::CURRENT_VERSION
+            ),
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        )));
+    }
     let banner = Paragraph::new(banner_lines).alignment(Alignment::Center);
     frame.render_widget(banner, chunks[0]);
 
@@ -198,6 +217,8 @@ fn render_menu(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         Span::styled(" Başlat  •  ", Style::default().fg(theme.muted)),
         Span::styled("Ctrl+B", Style::default().fg(theme.accent)),
         Span::styled(" Boss Key  •  ", Style::default().fg(theme.muted)),
+        Span::styled("U", Style::default().fg(theme.accent)),
+        Span::styled(" Güncelle  •  ", Style::default().fg(theme.muted)),
         Span::styled("q", Style::default().fg(theme.accent)),
         Span::styled(" Çık", Style::default().fg(theme.muted)),
     ]))
@@ -628,7 +649,13 @@ fn render_sidebar(
     let turn_str = if view.outcome.is_over() {
         view.outcome.summary()
     } else if app.game.ai_thinking {
-        format!("{} düşünüyor...", app.game.personality.short_label())
+        let dots = match (app.tick_count / 10) % 4 {
+            0 => "",
+            1 => ".",
+            2 => "..",
+            _ => "...",
+        };
+        format!("{} düşünüyor{dots}", app.game.personality.short_label())
     } else {
         format!("Sıra: {}", view.turn)
     };
@@ -851,7 +878,7 @@ fn render_bottom_bar(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             Span::styled(&app.game.command_buf, Style::default().fg(theme.text)),
             Span::styled("█", Style::default().fg(theme.accent)),
             Span::styled(
-                "  (SAN: Nf3, O-O | komut: export svg/cast/pgn, say <msg>, heatmap, dna, quit)",
+                "  (SAN: Nf3, O-O | komut: export svg/cast/pgn, delay <ms>, update, say <msg>, dna, quit)",
                 Style::default().fg(theme.muted),
             ),
         ])
@@ -862,16 +889,38 @@ fn render_bottom_bar(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         ))
     };
 
-    let bar = Paragraph::new(text).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(if app.game.command_mode {
-                theme.accent
-            } else {
-                theme.border
-            }))
-            .style(Style::default().bg(theme.panel_bg)),
-    );
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(if app.game.command_mode {
+            theme.accent
+        } else {
+            theme.border
+        }))
+        .style(Style::default().bg(theme.panel_bg));
+
+    if app.update_in_progress {
+        block = block.title_top(
+            Line::from(Span::styled(
+                " Güncelleniyor... ",
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ))
+            .right_aligned(),
+        );
+    } else if let Some(ver) = &app.available_update {
+        block = block.title_top(
+            Line::from(Span::styled(
+                format!(" Yeni sürüm: {ver} (:update) "),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ))
+            .right_aligned(),
+        );
+    }
+
+    let bar = Paragraph::new(text).block(block);
     frame.render_widget(bar, area);
 }
 
