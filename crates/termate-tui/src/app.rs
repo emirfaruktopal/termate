@@ -14,7 +14,9 @@ use termate_core::{
     PuzzleSession, RuleSet, Side, StandardRuleSet,
 };
 use termate_net::{P2pCommand, P2pEvent};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::Rect;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
@@ -730,6 +732,9 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
+        if key.kind == KeyEventKind::Release {
+            return;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('b') {
             self.toggle_boss_key();
             return;
@@ -2101,5 +2106,46 @@ mod tests {
             .update_notice
             .as_deref()
             .is_some_and(|n| n.contains("v0.2.0") && n.contains(":q")));
+    }
+
+    #[test]
+    fn key_release_events_are_ignored_on_board_and_menu() {
+        let mut app = App::new(None);
+        assert_eq!(app.menu.selected_row, 0);
+
+        app.handle_key(KeyEvent::new_with_kind(
+            KeyCode::Down,
+            KeyModifiers::NONE,
+            KeyEventKind::Press,
+        ));
+        app.handle_key(KeyEvent::new_with_kind(
+            KeyCode::Down,
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        ));
+        assert_eq!(app.menu.selected_row, 1);
+
+        app.menu.opponent = OpponentKind::LocalTwoPlayer;
+        app.start_new_game();
+        let start_file = app.game.cursor.file;
+
+        app.handle_key(KeyEvent::new_with_kind(
+            KeyCode::Right,
+            KeyModifiers::NONE,
+            KeyEventKind::Press,
+        ));
+        app.handle_key(KeyEvent::new_with_kind(
+            KeyCode::Right,
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        ));
+        assert_eq!(app.game.cursor.file, start_file + 1);
+
+        app.handle_key(KeyEvent::new_with_kind(
+            KeyCode::Right,
+            KeyModifiers::NONE,
+            KeyEventKind::Repeat,
+        ));
+        assert_eq!(app.game.cursor.file, start_file + 2);
     }
 }

@@ -331,6 +331,9 @@ async fn main() -> io::Result<()> {
             maybe_ev = events.next() => {
                 match maybe_ev {
                     Some(Ok(Event::Key(key))) => {
+                        if key.kind == crossterm::event::KeyEventKind::Release {
+                            continue;
+                        }
                         app.handle_action(Action::Key(key));
                     }
                     Some(Ok(Event::Mouse(mouse))) => {
