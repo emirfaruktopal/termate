@@ -11,3 +11,7 @@ tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 base64.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Workaround for netwatch 0.5.0 (via iroh 0.35) needing socket2 0.5's `all` APIs on macOS.
+socket2 = { version = "0.5", features = ["all"] }
