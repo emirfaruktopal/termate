@@ -21,20 +21,11 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             ext: tar.gz
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            ext: tar.gz
-            optional: true
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            ext: tar.gz
-            optional: true
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             ext: zip
 
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.optional == true }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -69,8 +60,32 @@ jobs:
           name: release-${{ matrix.target }}
           path: termate-${{ matrix.target }}.${{ matrix.ext }}
 
+  build-macos:
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and package macOS binaries
+        shell: bash
+        run: |
+          mkdir -p out
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --target "$target" --bin termate
+            rm -rf dist && mkdir -p dist
+            cp "target/$target/release/termate" dist/termate
+            tar -C dist -czf "out/termate-${target}.tar.gz" termate
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: out/termate-*.tar.gz
+
   release:
-    needs: build
+    needs: [build, build-macos]
     if: always()
     runs-on: ubuntu-latest
     steps:
