@@ -60,7 +60,7 @@ irm https://raw.githubusercontent.com/emirfaruktopal/termate/main/uninstall.ps1 
 
 ## Game Modes
 
-- **Classic & Chess960:** Full FIDE rules, Scharnagl 0–959 setups, ECO opening recognition, live evaluation bar, and history scrubbing (`[` / `]`, `Enter` to branch from any ply).
+- **Classic & Chess960:** Full FIDE rules, Scharnagl 0–959 setups, ECO opening recognition, a toggleable live evaluation bar (`e` / `:eval`, only shown in this mode family), and history scrubbing (`[` / `]`, `Enter` to branch from any ply).
 - **Eclipse:** Fog of war where only squares seen by your pieces are revealed; hidden adjacent enemy units show up as radar interference (`~?~`). Win by capturing the enemy king.
 - **Atomic:** Captures trigger a 3×3 blast that removes non-pawn pieces on adjacent squares. Kings cannot capture.
 - **Duck Chess:** Move a piece, then place the neutral blocker duck on any empty square to obstruct rays and jumps.
@@ -101,9 +101,10 @@ termate uninstall [--purge]     # Remove binary (and optional config/stats with 
 | :--- | :--- |
 | `h/j/k/l`, Arrows, Left Click | Move cursor / select and move pieces |
 | Right Click | Toggle planning highlight on a square |
-| `:` | Open command/SAN bar (`:Nf3`, `:engine stockfish`, `:stockfish <path>`, `:delay 650`, `:export svg`, `:update`, `:resign`) |
+| `:` | Open command/SAN bar (`:Nf3`, `:engine stockfish`, `:stockfish <path>`, `:eval on\|off\|auto`, `:delay 650`, `:export svg`, `:update`, `:resign`) |
 | `p` / `t` | Cycle piece style / color theme |
 | `H` | Toggle square-control heatmap |
+| `e` | Toggle evaluation bar (Classic/Chess960 only; never in hidden-info modes) |
 | `a` / `c` / `s` | Toggle threat assist / commentator / audio |
 | `[` / `]` / `u` | Scrub move history / undo |
 | `D` / `v` / `f` | Playstyle DNA / blindfold peek / flip board |
@@ -121,12 +122,15 @@ commentator_enabled = true
 assist_enabled = true
 ai_move_delay_ms = 650
 ai_engine = "builtin" # builtin | stockfish
+eval_bar = "auto" # auto | on | off  (supported modes only: classic, chess960)
 # stockfish_path = "/usr/bin/stockfish"
 # light_sq_hex = "#c4a47c"
 # dark_sq_hex = "#765034"
 ```
 
 To use the optional Stockfish engine, install `stockfish` on your `PATH` (`sudo apt install stockfish`, `sudo pacman -S stockfish`, `brew install stockfish`, or `winget install Stockfish.Stockfish`) or point `:stockfish /path/to/stockfish` directly to the binary.
+
+The evaluation bar is intentionally unavailable in Eclipse, Blindfold, Atomic, Duck, Kung-Fu, and Protocol Run: those modes either hide information or use non-standard scoring, so a centipawn bar would leak hidden pieces or display misleading values. In P2P player games it defaults off for fair play; `eval_bar = "on"` opts in.
 
 ## License
 

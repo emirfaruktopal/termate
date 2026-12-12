@@ -272,18 +272,24 @@ fn render_playing(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
     } else {
         28.min(main_area.width / 3)
     };
+    let show_eval = app.eval_bar_visible();
+    let mut constraints = Vec::with_capacity(3);
+    if show_eval {
+        constraints.push(Constraint::Length(6));
+    }
+    constraints.push(Constraint::Min(28));
+    constraints.push(Constraint::Length(sidebar_w));
+
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(6),
-            Constraint::Min(28),
-            Constraint::Length(sidebar_w),
-        ])
+        .constraints(constraints)
         .split(main_area);
 
-    let eval_area = cols[0];
-    let board_panel_area = cols[1];
-    let sidebar_area = cols[2];
+    let (eval_area, board_panel_area, sidebar_area) = if show_eval {
+        (Some(cols[0]), cols[1], cols[2])
+    } else {
+        (None, cols[0], cols[1])
+    };
 
     let view = match app.game.review_ply {
         Some(ply) => app
@@ -294,7 +300,16 @@ fn render_playing(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
         None => app.game.rules.view_for(app.game.viewer_side()),
     };
 
-    render_eval_bar(frame, eval_area, app.game.eval_cp, view.outcome, app.game.flipped, theme);
+    if let Some(eval_area) = eval_area {
+        render_eval_bar(
+            frame,
+            eval_area,
+            app.game.eval_cp,
+            view.outcome,
+            app.game.flipped,
+            theme,
+        );
+    }
     render_board(frame, board_panel_area, app, &view, theme);
     render_sidebar(frame, sidebar_area, app, &view, theme);
     render_bottom_bar(frame, bottom_area, app, theme);
@@ -878,15 +893,15 @@ fn render_sidebar(
             Style::default().fg(theme.muted),
         )),
         Line::from(Span::styled(
-            "a: Asist  c: Spiker  D: DNA",
+            "a: Asist  c: Spiker  e: Eval",
             Style::default().fg(theme.muted),
         )),
         Line::from(Span::styled(
-            "H: Isı Haritası  f: Çevir  u: Geri",
+            "D: DNA  H: Isı  f: Çevir",
             Style::default().fg(theme.muted),
         )),
         Line::from(Span::styled(
-            "[ ]: Zaman Yolculuğu  p/t: Stil",
+            "[ ]: İncele  u: Geri  p/t: Stil",
             Style::default().fg(theme.muted),
         )),
         Line::from(Span::styled(
@@ -1353,6 +1368,24 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn eval_bar_is_hidden_in_non_standard_modes() {
+        let mut app = App::new(None);
+        app.menu.mode = termate_core::GameMode::Classic;
+        app.menu.opponent = OpponentKind::Ai;
+        app.start_new_game();
+        assert!(app.eval_bar_visible());
+        let classic = render_to_string(&mut app, 120, 36);
+        assert!(classic.contains("Eval"));
+
+        app.menu.mode = termate_core::GameMode::EclipseFog;
+        app.start_new_game();
+        assert!(!app.eval_bar_visible());
+        let eclipse = render_to_string(&mut app, 120, 36);
+        // The keybinding legend still mentions "Eval"; the bar panel itself must be gone.
+        assert_eq!(eclipse.matches("Eval").count() + 1, classic.matches("Eval").count());
     }
 
     #[test]
