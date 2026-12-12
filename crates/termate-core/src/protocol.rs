@@ -388,8 +388,8 @@ impl RuleSet for ProtocolRuleSet {
         }
 
         // Decrement frozen counters on the side that just finished moving
-        for idx in 0..64 {
-            if next_board.cells[idx].is_some_and(|p| p.side == cur.turn) && next_frozen[idx] > 0 {
+        for (idx, cell) in next_board.cells.iter().enumerate() {
+            if cell.is_some_and(|p| p.side == cur.turn) && next_frozen[idx] > 0 {
                 next_frozen[idx] -= 1;
             }
         }
