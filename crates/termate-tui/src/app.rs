@@ -11,7 +11,7 @@ use termate_core::{
     builtin_gm_games, export_animated_svg, export_asciinema_cast, export_pgn, AtomicRuleSet,
     BlindfoldRuleSet, Commentator, Coord, DuckRuleSet, EclipseRuleSet, GameMode, GameOutcome,
     GuessSession, KungFuRuleSet, PieceKind, PlayedMove, PlaystyleStats, ProtocolRuleSet,
-    PuzzleSession, RuleSet, Side, StandardRuleSet,
+    PuzzleSession, RuleSet, Side, StandardRuleSet, Visibility,
 };
 use termate_net::{P2pCommand, P2pEvent};
 use crossterm::event::{
@@ -346,6 +346,26 @@ impl GameSession {
             self.opponent,
             OpponentKind::Ai | OpponentKind::P2pSpectator
         )
+    }
+
+    /// True while the current mode hides board information from the player.
+    ///
+    /// Eclipse hides from the first move; Blindfold once pieces are masked
+    /// (after ply 4). Game-over reveals everything again.
+    pub fn hides_private_info(&self) -> bool {
+        if self.rules.outcome().is_over() {
+            return false;
+        }
+        match self.rules.mode() {
+            GameMode::EclipseFog => true,
+            GameMode::Blindfold => self.rules.history().len() >= 4,
+            _ => false,
+        }
+    }
+
+    /// Exports embed the full move list, so they are blocked while info is hidden.
+    pub fn exports_allowed(&self) -> bool {
+        !self.hides_private_info()
     }
 
     pub fn viewer_side(&self) -> Side {
@@ -1395,6 +1415,11 @@ impl App {
         if !self.assist_enabled || self.game.selected.is_none() {
             return;
         }
+        if self.game.hides_private_info() {
+            self.game.status_msg =
+                "Asist: gizli bilgi modunda tehdit verisi yok".to_string();
+            return;
+        }
         let target = self.game.cursor;
         if !self.game.legal_targets.contains(&target) {
             return;
@@ -1890,6 +1915,11 @@ impl App {
     }
 
     fn export_current_match(&mut self, raw: &str) {
+        if !self.game.exports_allowed() {
+            self.game.status_msg =
+                "Maç bitmeden bu modda dışa aktarma kapalı (gizli bilgi).".to_string();
+            return;
+        }
         let mode = self.game.rules.mode();
         let history = self.game.rules.history();
         let outcome = self.game.rules.outcome();
@@ -1927,6 +1957,14 @@ impl App {
 
         let to_rect = self.hit.rect_of(played.to, self.game.flipped);
         let mode = self.game.rules.mode();
+        let hidden = self.game.hides_private_info();
+        let view = self.game.rules.view_for(self.game.viewer_side());
+        // Fog/blindfold: never flash a square the player cannot see. Blindfold
+        // deliberately renders an empty (not fogged) board, so visibility alone
+        // is not enough there.
+        let show_visual = !hidden
+            || (mode == GameMode::EclipseFog
+                && view.at(played.to).visibility == Visibility::Visible);
 
         if mode == GameMode::Atomic && played.captured.is_some() {
             if let Some(center) = self.game.rules.last_blast_center() {
@@ -1937,26 +1975,36 @@ impl App {
                     self.hit.cell_w * 3,
                     self.hit.cell_h * 3,
                 );
-                self.effects.on_explosion(blast_rect);
+                if show_visual {
+                    self.effects.on_explosion(blast_rect);
+                }
                 self.audio.play(SoundKind::Explosion);
             }
         } else if played.captured.is_some() {
-            self.effects.on_capture(to_rect);
+            if show_visual {
+                self.effects.on_capture(to_rect);
+            }
             self.audio.play(SoundKind::Capture);
         } else {
-            self.effects.on_move(to_rect);
+            if show_visual {
+                self.effects.on_move(to_rect);
+            }
             self.audio.play(SoundKind::Move);
         }
 
-        let view = self.game.rules.view_for(self.game.viewer_side());
-        self.commentator.react_to_move(
-            played,
-            mover,
-            mode,
-            prev_eval,
-            new_eval,
-            view.opening_name.as_deref(),
-        );
+        if hidden {
+            self.commentator.last_line =
+                "Sis/körlük modu: spiker tahta bilgisi vermiyor.".to_string();
+        } else {
+            self.commentator.react_to_move(
+                played,
+                mover,
+                mode,
+                prev_eval,
+                new_eval,
+                view.opening_name.as_deref(),
+            );
+        }
 
         // Update PlaystyleStats for human moves
         if self.game.opponent != OpponentKind::Ai || mover == self.game.player_side {
@@ -2006,6 +2054,12 @@ impl App {
                 SoundKind::Defeat
             });
             self.game.status_msg = format!("{} (R: Yeni Maç, [ ]: İncele, M: Menü)", outcome.summary());
+        } else if hidden {
+            let check = if played.is_check { " — ŞAH!" } else { "" };
+            self.game.status_msg = format!(
+                "Hamle yapıldı{check} — sıra: {}",
+                self.game.rules.turn()
+            );
         } else if played.is_check {
             if let Some(king_sq) = view.squares.iter().find(|s| s.is_check_king) {
                 let k_rect = self.hit.rect_of(king_sq.coord, self.game.flipped);
@@ -2542,5 +2596,49 @@ mod tests {
         app.toggle_eval_bar();
         assert!(!app.eval_bar_visible());
         assert!(app.game.status_msg.contains("gizli bilgi"));
+    }
+
+    #[test]
+    fn hidden_info_modes_redact_status_history_and_exports() {
+        let mut app = App::new(None);
+        app.menu.mode = GameMode::EclipseFog;
+        app.menu.opponent = OpponentKind::LocalTwoPlayer;
+        app.start_new_game();
+        assert!(app.game.hides_private_info());
+        assert!(!app.game.exports_allowed());
+
+        // Eclipse redacts SAN even for the player's own move.
+        let played = app
+            .game
+            .rules
+            .apply_move(
+                Coord::from_algebraic("e2").unwrap(),
+                Coord::from_algebraic("e4").unwrap(),
+                None,
+            )
+            .unwrap();
+        app.on_move_applied(&played, Side::White);
+        assert!(!app.game.status_msg.contains("e4"));
+        assert!(app.game.status_msg.contains("sıra"));
+        assert!(app.commentator.last_line.contains("spiker"));
+
+        app.execute_command("export pgn");
+        assert!(app.game.status_msg.contains("kapalı"));
+
+        // Blindfold is public for the first four plies, private afterwards.
+        app.menu.mode = GameMode::Blindfold;
+        app.start_new_game();
+        assert!(!app.game.hides_private_info());
+        for mv in ["e4", "e5", "Nf3", "Nc6"] {
+            app.game.rules.apply_san_or_uci(mv).unwrap();
+        }
+        assert!(app.game.hides_private_info());
+        assert!(!app.game.exports_allowed());
+
+        // Classic never hides information.
+        app.menu.mode = GameMode::Classic;
+        app.start_new_game();
+        assert!(!app.game.hides_private_info());
+        assert!(app.game.exports_allowed());
     }
 }
