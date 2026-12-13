@@ -136,6 +136,11 @@ The evaluation bar is intentionally unavailable in Eclipse, Blindfold, Atomic, D
 
 While information is hidden (Eclipse from the first move, Blindfold after ply 4), the sidebar also redacts the SAN move list and captured-material panel, threat assist stops giving verdicts, move/capture flashes are suppressed on unseen squares, and `:export` is blocked until the game ends. The live commentator stays silent instead of feeding eval-based hints.
 
+## Contributing
+
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, build/test commands, and pull request guidelines, and follow our [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## License
 
-[MIT](LICENSE)
+* Source code: [MIT License](LICENSE)
+* Documentation and visual assets (`README.md`, `assets/`): [Creative Commons Attribution 4.0 International (CC-BY-4.0)](LICENSE-CC-BY-4.0)
