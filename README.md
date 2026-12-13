@@ -1,3 +1,5 @@
+![termate banner](assets/termate-banner-2171x724.png)
+
 # termate
 
 A terminal chess client and variant arena written in Rust.
